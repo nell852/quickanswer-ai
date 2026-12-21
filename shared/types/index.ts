@@ -8,7 +8,7 @@
 /*                                   API                                      */
 /* -------------------------------------------------------------------------- */
 
-export type ProviderName = 'groq' | 'gemini' | 'openrouter';
+export type ProviderName = 'groq' | 'gemini' | 'openrouter' | 'xai';
 
 /** Image faisant partie d'une question (capturée par l'extension, réduite à 768 px max). */
 export interface QuestionImage {

@@ -9,7 +9,8 @@ import {
 } from './ai/provider';
 import { SYSTEM_INSTRUCTION, buildUserPrompt, parseModelOutput } from './ai/prompt';
 
-const ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
+const XAI_ENDPOINT = 'https://api.x.ai/v1/chat/completions';
 /** Pause d'un modèle en quota dépassé quand OpenRouter ne précise pas de délai. */
 const MODEL_QUOTA_PAUSE_MS = 60_000;
 /** Crédits insuffisants (402) : inutile de réessayer avant longtemps. */
@@ -39,6 +40,17 @@ export interface OpenRouterOptions {
   now?: () => number;
 }
 
+/** Réglages propres à une API compatible OpenAI (OpenRouter, xAI…). */
+interface ApiFlavor {
+  name: 'openrouter' | 'xai';
+  label: string;
+  endpoint: string;
+  keyVar: string;
+  defaultModel: string;
+  /** Paramètre « reasoning » d'OpenRouter (xAI : le modèle choisi fait foi). */
+  reasoningParam: boolean;
+}
+
 /** Modèles qui savent lire les images (d'après leur nom). */
 export function isVisionModel(model: string): boolean {
   return /(-vl\b|-vl[:-]|vision|omni|gemma-4|gemini|gpt-4o|gpt-5|llama-4|pixtral|grok-4)/i.test(model);
@@ -50,21 +62,34 @@ export function isVisionModel(model: string): boolean {
  * appelée directement avec fetch (aucune dépendance supplémentaire).
  */
 export class OpenRouterService implements AiProvider {
-  readonly name = 'openrouter' as const;
+  readonly name: 'openrouter' | 'xai';
   readonly models: string[];
+  private readonly flavor: ApiFlavor;
   private readonly apiKey: string | undefined;
   private readonly fetchImpl: FetchLike;
   private readonly modelPausedUntil = new Map<string, number>();
   private readonly now: () => number;
   private readonly reasoning: ReasoningLevel;
 
-  constructor(options: OpenRouterOptions) {
+  constructor(
+    options: OpenRouterOptions,
+    flavor: ApiFlavor = {
+      name: 'openrouter',
+      label: 'OpenRouter',
+      endpoint: OPENROUTER_ENDPOINT,
+      keyVar: 'OPENROUTER_API_KEY',
+      defaultModel: 'openrouter/free',
+      reasoningParam: true,
+    },
+  ) {
+    this.flavor = flavor;
+    this.name = flavor.name;
     this.reasoning = options.reasoning ?? 'low';
     this.models = options.model
       .split(',')
       .map((m) => m.trim())
       .filter(Boolean);
-    if (this.models.length === 0) this.models = ['openrouter/free'];
+    if (this.models.length === 0) this.models = [flavor.defaultModel];
     this.apiKey = options.apiKey;
     this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.now = options.now ?? Date.now;
@@ -85,7 +110,7 @@ export class OpenRouterService implements AiProvider {
   }
 
   async generate(input: PromptInput, signal: AbortSignal): Promise<ModelOutput & { model: string }> {
-    if (!this.apiKey) throw new ProviderError('openrouter', 'auth', 'Clé OPENROUTER_API_KEY absente.');
+    if (!this.apiKey) throw new ProviderError(this.name, 'auth', `Clé ${this.flavor.keyVar} absente.`);
     const now = this.now();
     const ready = this.models.filter((m) => (this.modelPausedUntil.get(m) ?? 0) <= now);
     let lastError: ProviderError | undefined;
@@ -104,9 +129,9 @@ export class OpenRouterService implements AiProvider {
     }
     const next = Math.min(...this.models.map((m) => this.modelPausedUntil.get(m) ?? this.now()));
     throw new ProviderError(
-      'openrouter',
+      this.name,
       'quota',
-      'Quota OpenRouter épuisé pour tous les modèles.',
+      `Quota ${this.flavor.label} épuisé pour tous les modèles.`,
       Math.max(1000, next - this.now()),
       lastError?.httpStatus ?? 429,
     );
@@ -138,25 +163,27 @@ export class OpenRouterService implements AiProvider {
       max_tokens: input.review ? 4096 : 2048,
       // Raisonnement réglable en temps normal, plus poussé pour un arbitrage ;
       // le texte du raisonnement n'est pas renvoyé (seul le JSON compte).
-      reasoning: reasoningParam(input.review ? NEXT_LEVEL[this.reasoning] : this.reasoning),
+      ...(this.flavor.reasoningParam
+        ? { reasoning: reasoningParam(input.review ? NEXT_LEVEL[this.reasoning] : this.reasoning) }
+        : {}),
     };
 
     let response: Response;
     let payload: OpenRouterResponse | undefined;
     try {
-      response = await this.fetchImpl(ENDPOINT, {
+      response = await this.fetchImpl(this.flavor.endpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
           'Content-Type': 'application/json',
-          'X-Title': 'QuickAnswer AI',
+          ...(this.flavor.name === 'openrouter' ? { 'X-Title': 'QuickAnswer AI' } : {}),
         },
         body: JSON.stringify(body),
         signal,
       });
       payload = (await response.json().catch(() => undefined)) as OpenRouterResponse | undefined;
     } catch (err) {
-      throw toProviderError(err, signal);
+      throw toProviderError(this.name, this.flavor.label, err, signal);
     }
 
     // OpenRouter peut répondre 200 avec une erreur du modèle sous-jacent.
@@ -172,13 +199,13 @@ export class OpenRouterService implements AiProvider {
               ? Number(header) * 1000
               : parseRetryAfterMs(payload?.error?.message)
             : undefined;
-      throw new ProviderError('openrouter', kind, `OpenRouter a répondu HTTP ${status}.`, retryAfterMs, status);
+      throw new ProviderError(this.name, kind, `${this.flavor.label} a répondu HTTP ${status}.`, retryAfterMs, status);
     }
 
     const text = payload?.choices?.[0]?.message?.content;
     const output = parseModelOutput(typeof text === 'string' ? text : undefined, input.choices.length);
     if (!output) {
-      throw new ProviderError('openrouter', 'invalid_response', 'Réponse OpenRouter non conforme au schéma JSON.');
+      throw new ProviderError(this.name, 'invalid_response', `Réponse ${this.flavor.label} non conforme au schéma JSON.`);
     }
     return output;
   }
@@ -189,13 +216,30 @@ interface OpenRouterResponse {
   error?: { code?: number | string; message?: string };
 }
 
-function toProviderError(err: unknown, signal: AbortSignal): ProviderError {
+function toProviderError(name: 'openrouter' | 'xai', label: string, err: unknown, signal: AbortSignal): ProviderError {
   if (signal.aborted || isAbortError(err)) {
     const reason = signal.reason as { name?: string } | undefined;
     const kind = reason?.name === 'TimeoutError' ? 'timeout' : 'aborted';
-    return new ProviderError('openrouter', kind, kind === 'timeout' ? 'Délai OpenRouter dépassé.' : 'Requête annulée.');
+    return new ProviderError(name, kind, kind === 'timeout' ? `Délai ${label} dépassé.` : 'Requête annulée.');
   }
-  return new ProviderError('openrouter', 'unavailable', 'OpenRouter injoignable (erreur réseau).');
+  return new ProviderError(name, 'unavailable', `${label} injoignable (erreur réseau).`);
+}
+
+/**
+ * Grok en direct chez xAI (API compatible OpenAI), facturé sur le compte xAI.
+ * La vitesse se règle par le choix du modèle (variante « non-reasoning »).
+ */
+export class XaiService extends OpenRouterService {
+  constructor(options: OpenRouterOptions) {
+    super(options, {
+      name: 'xai',
+      label: 'Grok (xAI)',
+      endpoint: XAI_ENDPOINT,
+      keyVar: 'XAI_API_KEY',
+      defaultModel: 'grok-4.20-non-reasoning',
+      reasoningParam: false,
+    });
+  }
 }
 
 function reasoningParam(level: ReasoningLevel): { enabled: false } | { effort: string; exclude: true } {

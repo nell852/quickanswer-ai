@@ -33,7 +33,7 @@ const AnswerResultSchema = z.object({
   choiceIndex: z.number().int().min(0).nullable(),
   /** Absent sur un ancien serveur : déduit de choiceIndex. */
   choiceIndices: z.array(z.number().int().min(0)).max(10).optional(),
-  provider: z.enum(['groq', 'gemini', 'openrouter']),
+  provider: z.enum(['groq', 'gemini', 'openrouter', 'xai']),
   model: z.string().max(120),
   cached: z.boolean(),
   latencyMs: z.number().min(0),
@@ -45,7 +45,7 @@ const HealthSchema = z.object({
   uptimeSec: z.number(),
   providers: z.array(
     z.object({
-      name: z.enum(['groq', 'gemini', 'openrouter']),
+      name: z.enum(['groq', 'gemini', 'openrouter', 'xai']),
       model: z.string(),
       configured: z.boolean(),
       available: z.boolean(),

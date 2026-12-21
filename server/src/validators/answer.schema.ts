@@ -62,7 +62,7 @@ export const FeedbackRequestSchema = z
     requestId: RequestIdSchema,
     questionHash: z.string().regex(/^[A-Za-z0-9]{6,128}$/),
     answer: cleanString(1, 500),
-    provider: z.enum(['groq', 'gemini', 'openrouter']).optional(),
+    provider: z.enum(['groq', 'gemini', 'openrouter', 'xai']).optional(),
     reason: z.enum(['incorrect', 'incomplete', 'other']),
     comment: cleanString(0, 500).optional(),
   })

@@ -13,7 +13,7 @@ import { AiRouter } from './services/ai-router.service';
 import { CacheService } from './services/cache.service';
 import { FeedbackService } from './services/feedback.service';
 import { GeminiService } from './services/gemini.service';
-import { OpenRouterService } from './services/openrouter.service';
+import { OpenRouterService, XaiService } from './services/openrouter.service';
 import { GroqService } from './services/groq.service';
 import { type CachedAnswer, QuestionService } from './services/question.service';
 import { type Logger, createLogger } from './utils/logger';
@@ -45,6 +45,8 @@ export function createProviders(config: AppConfig): AiProvider[] {
     switch (name) {
       case 'groq':
         return new GroqService({ apiKey: config.providers.groq.apiKey, model: config.providers.groq.model });
+      case 'xai':
+        return new XaiService({ apiKey: config.providers.xai.apiKey, model: config.providers.xai.model });
       case 'openrouter':
         return new OpenRouterService({
           apiKey: config.providers.openrouter.apiKey,

@@ -5,7 +5,7 @@ import { ProviderError, parseRetryAfterMs } from '../src/services/ai/provider';
 import { SYSTEM_INSTRUCTION, buildUserPrompt, parseModelOutput } from '../src/services/ai/prompt';
 import { GeminiService } from '../src/services/gemini.service';
 import { GroqService } from '../src/services/groq.service';
-import { OpenRouterService, isVisionModel } from '../src/services/openrouter.service';
+import { OpenRouterService, XaiService, isVisionModel } from '../src/services/openrouter.service';
 
 const input = {
   requestId: 'req_42',
@@ -252,5 +252,29 @@ describe('OpenRouterService (fetch simulé)', () => {
     await service.generate({ ...input, images: [{ mime: 'image/png', data: 'AAAA' }] }, new AbortController().signal);
     const body = JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body));
     expect(body.messages[1].content[1]).toEqual({ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } });
+  });
+});
+
+describe('XaiService (Grok en direct, fetch simulé)', () => {
+  it("appelle l'API xAI avec la clé, sans paramètre propre à OpenRouter", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: goodJson } }] }), { status: 200 }));
+    const service = new XaiService({ apiKey: 'xai-test', model: 'grok-4.20-non-reasoning', fetchImpl });
+    expect(service.name).toBe('xai');
+    expect(service.supportsImages).toBe(true);
+    const out = await service.generate(input, new AbortController().signal);
+    expect(out).toMatchObject({ answer: 'Pacifique', model: 'grok-4.20-non-reasoning' });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://api.x.ai/v1/chat/completions');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer xai-test');
+    const body = JSON.parse(String(init.body));
+    expect(body.reasoning).toBeUndefined();
+    expect(body.response_format).toEqual({ type: 'json_object' });
+  });
+
+  it('erreurs : quota (429) et crédit épuisé signalés au nom de Grok', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: { message: 'no credits' } }), { status: 429 }));
+    const service = new XaiService({ apiKey: 'k', model: 'grok-4.20', fetchImpl });
+    await expect(service.generate(input, new AbortController().signal)).rejects.toMatchObject({ provider: 'xai', kind: 'quota' });
+    expect(new XaiService({ model: 'grok-4.20' }).isConfigured()).toBe(false);
   });
 });

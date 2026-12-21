@@ -192,7 +192,7 @@ describe('Configuration', () => {
     const c = loadConfig({});
     expect(c.port).toBe(3000);
     expect(c.host).toBe('127.0.0.1');
-    expect(c.providers.order).toEqual(['gemini', 'groq', 'openrouter']);
+    expect(c.providers.order).toEqual(['xai', 'gemini', 'groq', 'openrouter']);
     expect(c.providers.groq.apiKey).toBeUndefined();
   });
 

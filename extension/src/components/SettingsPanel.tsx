@@ -199,7 +199,7 @@ function BackendSection({
       </Row>
       {message && <p className="text-[11px] text-zinc-500 dark:text-zinc-400">{message}</p>}
       <p className="mt-1 text-[11px] leading-snug text-zinc-400 dark:text-zinc-500">
-        Les clés Groq / Gemini / OpenRouter sont configurées uniquement sur le serveur.
+        Les clés Groq / Gemini / OpenRouter / Grok sont configurées uniquement sur le serveur.
       </p>
     </div>
   );
