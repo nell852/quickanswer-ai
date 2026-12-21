@@ -3,7 +3,7 @@ import { loadConfig } from '../src/config/environment';
 import { AiRouter } from '../src/services/ai-router.service';
 import { ProviderError, deadlineSignal } from '../src/services/ai/provider';
 import { CacheService } from '../src/services/cache.service';
-import { postProcess } from '../src/services/question.service';
+import { type CachedAnswer, compareOpinions, postProcess, sameAnswer } from '../src/services/question.service';
 import { questionCacheKey } from '../src/utils/text';
 import { silentLogger } from '../src/utils/logger';
 import { FakeProvider, quotaError } from './helpers';
@@ -60,6 +60,20 @@ describe('AiRouter', () => {
     expect(groq.calls).toHaveLength(1);
     now += 61_000;
     expect((await router.generate(input, signal)).provider).toBe('gemini');
+  });
+
+  it('budget épuisé pour quelques secondes seulement : patiente au lieu de refuser', async () => {
+    let now = 1_000_000;
+    const gemini = new FakeProvider('gemini');
+    const router = new AiRouter([gemini], { ...routerOptions, timeoutMs: 5000, rpm: { gemini: 1 } }, silentLogger, () => now);
+    const signal = new AbortController().signal;
+    await router.generate(input, signal);
+    // La place se libère dans ~1 s : la question attend (horloge avancée pendant l'attente).
+    now += 59_000;
+    const pending = router.generate(input, signal);
+    now += 1_100;
+    await expect(pending).resolves.toMatchObject({ provider: 'gemini' });
+    expect(gemini.calls).toHaveLength(2);
   });
 
   it('fournisseur prioritaire surchargé : le plus rapide passe devant pour les questions suivantes', async () => {
@@ -185,5 +199,41 @@ describe('Configuration', () => {
   it('traite les clés vides comme absentes et refuse un fournisseur inconnu', () => {
     expect(loadConfig({ GROQ_API_KEY: '   ' }).providers.groq.apiKey).toBeUndefined();
     expect(() => loadConfig({ AI_PROVIDERS: 'openai' })).toThrow(/Configuration invalide/);
+  });
+});
+
+describe('Comparaison de deux avis', () => {
+  const op = (answer: string, choiceIndices: number[] = [], extra: Partial<CachedAnswer> = {}): CachedAnswer => ({
+    answer,
+    confidence: 0.8,
+    status: 'success',
+    language: 'fr',
+    choiceIndex: choiceIndices[0] ?? null,
+    choiceIndices,
+    provider: 'groq',
+    model: 'm',
+    ...extra,
+  });
+
+  it('QCM : même(s) proposition(s) = accord, sinon conflit', () => {
+    expect(sameAnswer(op('A', [0, 2]), op('A ; C', [0, 2]), true)).toBe(true);
+    expect(sameAnswer(op('A', [0]), op('A ; C', [0, 2]), true)).toBe(false);
+    expect(compareOpinions(op('A', [0]), op('B', [1]), true).kind).toBe('conflict');
+  });
+
+  it('questions ouvertes : casse, ponctuation, nombres et réponse contenue', () => {
+    expect(sameAnswer(op('Léonard de Vinci'), op('léonard de vinci.'), false)).toBe(true);
+    expect(sameAnswer(op('391'), op('391,0'), false)).toBe(true);
+    expect(sameAnswer(op('Paris'), op('La ville de Paris'), false)).toBe(true);
+    expect(sameAnswer(op('Été'), op('Pétéré'), false)).toBe(false);
+    expect(sameAnswer(op('IPv4'), op('IPv6'), false)).toBe(false);
+    expect(sameAnswer(op('1789'), op('1792'), false)).toBe(false);
+  });
+
+  it('accord : confiance renforcée ; un « je ne sais pas » ne déclenche pas d\'arbitrage', () => {
+    const agree = compareOpinions(op('B', [1], { confidence: 0.45, status: 'uncertain' }), op('B', [1], { confidence: 0.6 }), true);
+    expect(agree).toMatchObject({ kind: 'agree', value: { status: 'success', confidence: 0.7 } });
+    const unknown = op('Réponse introuvable', [], { status: 'unknown', confidence: 0 });
+    expect(compareOpinions(unknown, op('B', [1]), true)).toMatchObject({ kind: 'one_known', value: { answer: 'B' } });
   });
 });

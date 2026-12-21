@@ -38,7 +38,8 @@ describe('POST /api/v1/answer', () => {
       // "Paris" correspond à la 2e proposition : l'index est déduit.
       choiceIndex: 1,
     });
-    expect(res.body.confidence).toBeCloseTo(0.97);
+    // Double avis : les deux IA ont répondu « Paris », la confiance est renforcée.
+    expect(res.body.confidence).toBe(1);
     expect(typeof res.body.latencyMs).toBe('number');
     expect(res.headers['access-control-allow-origin']).toBe(EXTENSION_ORIGIN);
     expect(groq.calls[0]).toMatchObject({ question: validBody.question, choices: validBody.choices, language: 'fr' });
@@ -95,7 +96,7 @@ describe('POST /api/v1/answer', () => {
     const groq = new FakeProvider('groq');
     const gemini = new FakeProvider('gemini');
     const instance = createApp({
-      config: testConfig({ AI_PROVIDERS: 'gemini,groq' }),
+      config: testConfig({ AI_PROVIDERS: 'gemini,groq', AI_CONSENSUS: 'false' }),
       logger: silentLogger,
       providers: [gemini, groq],
       feedbackFile: null,
@@ -310,5 +311,106 @@ describe('Page de démonstration', () => {
 
     const api = await request(app).get('/api/v1/health');
     expect(api.headers['x-frame-options']).toBe('SAMEORIGIN');
+  });
+});
+
+describe('Double avis et arbitrage', () => {
+  const mcq = {
+    requestId: 'req_c',
+    question: "Quel protocole n'est PAS chiffré ?",
+    choices: ['HTTPS', 'SSH', 'Telnet', 'SFTP'],
+    language: 'fr',
+  };
+  const pick = (choiceIndex: number, confidence = 0.9) => ({
+    answer: mcq.choices[choiceIndex]!,
+    confidence,
+    status: 'success' as const,
+    language: 'fr',
+    choiceIndex,
+  });
+
+  it('les deux IA sont interrogées en parallèle ; accord = une seule réponse, renforcée', async () => {
+    const groq = new FakeProvider('groq', pick(2, 0.8)).always({ type: 'ok', delayMs: 40, output: pick(2, 0.8) });
+    const gemini = new FakeProvider('gemini', pick(2, 0.85)).always({ type: 'ok', delayMs: 60, output: pick(2, 0.85) });
+    const { app } = setup({ groq, gemini });
+    const t0 = Date.now();
+    const res = await request(app).post('/api/v1/answer').send(mcq).expect(200);
+    expect(Date.now() - t0).toBeLessThan(250); // en parallèle, pas l'un après l'autre
+    expect(res.body).toMatchObject({ answer: 'Telnet', choiceIndices: [2], status: 'success' });
+    expect(res.body.confidence).toBeCloseTo(0.95);
+    expect(groq.calls).toHaveLength(1);
+    expect(gemini.calls).toHaveLength(1);
+    expect(groq.calls[0]?.review).toBeUndefined();
+  });
+
+  it('avis divergents : un arbitre qui raisonne davantage tranche (majorité 2 contre 1)', async () => {
+    const groq = new FakeProvider('groq', pick(0)).next({ type: 'ok', output: pick(0, 0.7) }).next({ type: 'ok', output: pick(2, 0.8) });
+    const gemini = new FakeProvider('gemini', pick(2, 0.9));
+    const { app } = setup({ groq, gemini });
+    const res = await request(app).post('/api/v1/answer').send(mcq).expect(200);
+    expect(res.body).toMatchObject({ answer: 'Telnet', choiceIndices: [2], status: 'success' });
+    // Arbitrage confié au modèle à raisonnement (Groq), avec les deux avis.
+    expect(groq.calls).toHaveLength(2);
+    expect(groq.calls[1]?.review).toEqual([
+      { answer: 'HTTPS', choiceIndices: [0] },
+      { answer: 'Telnet', choiceIndices: [2] },
+    ]);
+    expect(gemini.calls).toHaveLength(1);
+  });
+
+  it("arbitre indisponible : l'avis le plus sûr est rendu, signalé comme incertain", async () => {
+    const groq = new FakeProvider('groq')
+      .next({ type: 'ok', output: pick(0, 0.6) })
+      .next({ type: 'error', error: new ProviderError('groq', 'unavailable', 'panne') });
+    const gemini = new FakeProvider('gemini', pick(2, 0.9))
+      .next({ type: 'ok', output: pick(2, 0.9) })
+      .always({ type: 'error', error: new ProviderError('gemini', 'unavailable', 'panne') });
+    const { app } = setup({ groq, gemini });
+    const res = await request(app).post('/api/v1/answer').send(mcq).expect(200);
+    expect(res.body).toMatchObject({ answer: 'Telnet', status: 'uncertain' });
+  });
+
+  it("un seul avis exploitable (l'autre ne sait pas) : pas d'arbitrage inutile", async () => {
+    const groq = new FakeProvider('groq', { answer: '', confidence: 0, status: 'unknown', language: 'fr', choiceIndex: null });
+    const gemini = new FakeProvider('gemini', pick(2, 0.9));
+    const { app } = setup({ groq, gemini });
+    const res = await request(app).post('/api/v1/answer').send(mcq).expect(200);
+    expect(res.body).toMatchObject({ answer: 'Telnet', provider: 'gemini' });
+    expect(groq.calls).toHaveLength(1);
+    expect(gemini.calls).toHaveLength(1);
+  });
+
+  it("second avis trop lent : la réponse part quand même dans le délai d'attente", async () => {
+    const groq = new FakeProvider('groq', pick(2)).always({ type: 'ok', delayMs: 10, output: pick(2) });
+    const gemini = new FakeProvider('gemini').always({ type: 'hang' });
+    const { app } = setup({ groq, gemini, env: { AI_CONSENSUS_WAIT_MS: '300' } });
+    const t0 = Date.now();
+    const res = await request(app).post('/api/v1/answer').send(mcq).expect(200);
+    const elapsed = Date.now() - t0;
+    expect(res.body).toMatchObject({ answer: 'Telnet', provider: 'groq' });
+    expect(elapsed).toBeGreaterThanOrEqual(280);
+    expect(elapsed).toBeLessThan(1000);
+    // Le second avis abandonné est annulé (économie de tokens).
+    expect(gemini.signals[0]?.aborted).toBe(true);
+  });
+
+  it('un seul fournisseur disponible : réponse simple, sans attente', async () => {
+    const groq = new FakeProvider('groq').always({ type: 'error', error: quotaError('groq', 60_000) });
+    const gemini = new FakeProvider('gemini', pick(2));
+    const { app } = setup({ groq, gemini });
+    await request(app).post('/api/v1/answer').send(mcq).expect(200); // Groq passe en pause
+    const res = await request(app).post('/api/v1/answer').send({ ...mcq, question: 'Quel port utilise Telnet ?' }).expect(200);
+    expect(res.body.provider).toBe('gemini');
+    expect(groq.calls).toHaveLength(1);
+  });
+
+  it('questions ouvertes : réponses équivalentes reconnues comme un accord', async () => {
+    const open = { requestId: 'req_o', question: 'Combien font 17 × 23 ?', choices: [], language: 'fr' };
+    const groq = new FakeProvider('groq', { answer: '391', confidence: 0.9, status: 'success', language: 'fr', choiceIndex: null });
+    const gemini = new FakeProvider('gemini', { answer: '391.', confidence: 0.9, status: 'success', language: 'fr', choiceIndex: null });
+    const { app } = setup({ groq, gemini });
+    const res = await request(app).post('/api/v1/answer').send(open).expect(200);
+    expect(res.body.answer).toBe('391');
+    expect(groq.calls).toHaveLength(1); // pas d'arbitrage
   });
 });

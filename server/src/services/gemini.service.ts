@@ -1,4 +1,4 @@
-import { ApiError, GoogleGenAI, Type, type GenerateContentParameters } from '@google/genai';
+import { ApiError, GoogleGenAI, ThinkingLevel, Type, type GenerateContentConfig, type GenerateContentParameters } from '@google/genai';
 import type { ModelOutput } from '../validators/answer.schema';
 import {
   type AiProvider,
@@ -79,13 +79,9 @@ export class GeminiService implements AiProvider {
         responseSchema: RESPONSE_SCHEMA,
         temperature: 0.1,
         // Marge pour les modèles qui "réfléchissent" (tokens de réflexion comptés).
-        maxOutputTokens: 1024,
+        maxOutputTokens: input.review ? 2048 : 1024,
         abortSignal: signal,
-        // Le "thinking" n'est réglable ainsi que sur la génération 2.5 : on le
-        // désactive par défaut pour minimiser la latence.
-        ...(/gemini-2\.5/.test(this.model)
-          ? { thinkingConfig: { thinkingBudget: this.thinkingBudget } }
-          : {}),
+        ...thinkingFor(this.model, this.thinkingBudget, !!input.review),
       },
     };
 
@@ -122,4 +118,16 @@ function toProviderError(err: unknown, signal: AbortSignal): ProviderError {
     );
   }
   return new ProviderError('gemini', 'unavailable', 'Gemini injoignable (erreur réseau).');
+}
+
+/**
+ * Réflexion : réduite au minimum pour une réponse rapide ; plus poussée pour
+ * un arbitrage (deux avis divergents), où la justesse prime.
+ */
+function thinkingFor(model: string, budget: number, deliberate: boolean): Pick<GenerateContentConfig, 'thinkingConfig'> {
+  if (/gemini-2\.5/.test(model)) {
+    return { thinkingConfig: { thinkingBudget: deliberate ? Math.max(budget, 1024) : budget } };
+  }
+  if (deliberate && /gemini-3/.test(model)) return { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } };
+  return {};
 }

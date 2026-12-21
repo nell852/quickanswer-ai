@@ -58,7 +58,10 @@ export function createApp(deps: AppDeps): AppInstance {
 
   const router = new AiRouter(providers, config.ai, logger);
   const cache = new CacheService<CachedAnswer>(config.cache.maxEntries, config.cache.ttlMs);
-  const questions = new QuestionService(router, cache, logger);
+  const questions = new QuestionService(router, cache, logger, {
+    consensus: config.ai.consensus === true,
+    timeoutMs: config.ai.timeoutMs,
+  });
   const feedback = new FeedbackService(
     deps.feedbackFile === undefined ? resolve(REPO_ROOT, 'server', 'data', 'feedback.jsonl') : deps.feedbackFile,
   );

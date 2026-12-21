@@ -17,13 +17,14 @@ export interface GroqChatParams {
   temperature: number;
   max_tokens: number;
   /** Modèles à raisonnement (gpt-oss, qwen3…) : effort minimal = latence minimale. */
-  reasoning_effort?: 'none' | 'low' | 'medium' | 'high';
+  reasoning_effort?: 'none' | 'default' | 'low' | 'medium' | 'high';
 }
 
 /** Effort de raisonnement le plus faible accepté par chaque famille de modèles Groq. */
-export function reasoningEffortFor(model: string): GroqChatParams['reasoning_effort'] {
-  if (/^openai\/gpt-oss/i.test(model)) return 'low';
-  if (/^qwen\/qwen3/i.test(model)) return 'none';
+export function reasoningEffortFor(model: string, deliberate = false): GroqChatParams['reasoning_effort'] {
+  // Arbitrage (avis divergents) : le modèle prend le temps de raisonner.
+  if (/^openai\/gpt-oss/i.test(model)) return deliberate ? 'medium' : 'low';
+  if (/^qwen\/qwen3/i.test(model)) return deliberate ? 'default' : 'none';
   return undefined;
 }
 
@@ -136,8 +137,8 @@ export class GroqService implements AiProvider {
           response_format: { type: 'json_object' },
           temperature: 0.1,
           // Les tokens de raisonnement sont comptés : marge suffisante pour ne pas tronquer le JSON.
-          max_tokens: 1024,
-          ...(reasoningEffortFor(model) ? { reasoning_effort: reasoningEffortFor(model) } : {}),
+          max_tokens: input.review ? 2048 : 1024,
+          ...(reasoningEffortFor(model, !!input.review) ? { reasoning_effort: reasoningEffortFor(model, !!input.review) } : {}),
         },
         { signal },
       );

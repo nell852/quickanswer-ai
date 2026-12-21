@@ -113,7 +113,7 @@ describe('GroqService (SDK groq-sdk simulé)', () => {
       new Headers({ 'retry-after': '8' }) as never,
     );
     const create = vi.fn().mockRejectedValue(error);
-    const service = new GroqService({ model: 'm', client: { chat: { completions: { create } } } });
+    const service = new GroqService({ model: 'm', client: { chat: { completions: { create } } }, now: () => 1_000_000 });
     const err = await service.generate(input, new AbortController().signal).catch((e) => e);
     expect(err.kind).toBe('quota');
     expect(err.retryAfterMs).toBe(8000);

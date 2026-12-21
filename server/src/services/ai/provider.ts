@@ -14,6 +14,11 @@ export interface PromptInput {
   images?: Array<{ mime: string; data: string; label?: string }>;
   /** Nombre d'images non transmises (fournisseur sans vision) : le modèle doit en tenir compte. */
   unreadImages?: number;
+  /**
+   * Arbitrage : réponses divergentes proposées par d'autres modèles. Le modèle
+   * reprend le raisonnement complet (réflexion plus poussée) pour trancher.
+   */
+  review?: Array<{ answer: string; choiceIndices: number[] }>;
 }
 
 export type ProviderErrorKind =

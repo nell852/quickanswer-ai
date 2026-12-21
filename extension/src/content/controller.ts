@@ -93,6 +93,55 @@ interface PendingQuestion {
   detected: FrameQuestion;
   element: Element | null;
   extra: { choiceElements?: Element[]; imageTargets?: ImageTarget[]; sourceFrameId?: number | null };
+  /** Début de l'attente de fin d'animation. */
+  animationSince?: number;
+  /** Une animation a été attendue : la page sera relue avant l'envoi. */
+  animated?: boolean;
+  /** Relecture faite : envoi sans nouvelle attente. */
+  reread?: boolean;
+}
+
+/** Attente maximale de la fin des animations d'apparition d'une question. */
+const MAX_ANIMATION_WAIT_MS = 700;
+const ANIMATION_POLL_MS = 100;
+
+/**
+ * La question ou ses propositions sont-elles en train d'apparaître (fondu,
+ * glissement, apparition en cascade) ? Envoyer à ce moment-là, c'est risquer
+ * d'envoyer une question incomplète (une proposition encore invisible), donc
+ * une mauvaise réponse corrigée ensuite. Les animations sans fin (minuteur,
+ * pulsation) et celles du reste de la page sont ignorées.
+ */
+export function isAppearing(questionEl: Element, choiceElements: Element[] = []): boolean {
+  // La question, et le conteneur des propositions (une proposition encore
+  // invisible n'est pas dans la liste, mais elle est dans ce conteneur).
+  const watched = [questionEl, ...new Set(choiceElements.map((c) => c.parentElement ?? c))];
+  let root: Element = questionEl;
+  try {
+    root = questionCard(questionEl);
+  } catch {
+    /* carte facultative */
+  }
+  const scope = typeof root.getAnimations === 'function' ? root : null;
+  if (!scope) return false;
+  let animations: Animation[] = [];
+  try {
+    // La carte elle-même et ses ancêtres proches (fondu de toute la carte).
+    animations = [...scope.getAnimations({ subtree: true })];
+    let up = scope.parentElement;
+    for (let i = 0; up && i < 4; i++, up = up.parentElement) animations.push(...up.getAnimations());
+  } catch {
+    return false;
+  }
+  return animations.some((a) => {
+    if (a.playState !== 'running') return false;
+    const effect = a.effect as KeyframeEffect | null;
+    const end = effect?.getComputedTiming?.().endTime;
+    if (end === undefined || end === Infinity || Number(end) > 3000) return false;
+    const target = effect?.target;
+    if (!target) return false;
+    return watched.some((el) => target === el || target.contains(el) || el.contains(target));
+  });
 }
 
 const UNCERTAIN_CONFIDENCE = 0.6;
@@ -452,7 +501,7 @@ export class QuickAnswerController {
     const cached = this.localAnswers.has(hash);
     if (!cached && !this.duplicates.shouldProcess(hash)) return;
     if (this.pending?.hash === hash) {
-      this.pending = { hash, detected, element, extra };
+      this.pending = { ...this.pending, hash, detected, element, extra };
       return;
     }
     this.cancelPending();
@@ -528,7 +577,28 @@ export class QuickAnswerController {
   }
 
   private commit(): void {
-    const pending = this.pending;
+    let pending = this.pending;
+    if (pending?.element && !pending.reread && !this.destroyed && this.observer.active) {
+      // Question encore en train d'apparaître : on patiente (borné)…
+      const since = (pending.animationSince ??= performance.now());
+      if (
+        performance.now() - since < MAX_ANIMATION_WAIT_MS &&
+        pending.element.isConnected &&
+        isAppearing(pending.element, pending.extra.choiceElements)
+      ) {
+        pending.animated = true;
+        this.settleTimer = setTimeout(() => this.commit(), ANIMATION_POLL_MS);
+        return;
+      }
+      // … puis on relit la page : une proposition devenue visible en fin
+      // d'animation (sans modification du DOM) est prise en compte.
+      if (pending.animated) {
+        pending.reread = true;
+        this.handleCandidate(this.detector.scanDocument(this.deps.doc));
+        if (this.pending?.hash !== pending.hash) return; // Question complétée : nouvelle attente.
+        pending = this.pending;
+      }
+    }
     this.cancelPending();
     if (!pending || this.destroyed || !this.observer.active) return;
     const { hash, detected, element, extra } = pending;

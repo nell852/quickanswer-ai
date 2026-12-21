@@ -44,6 +44,10 @@ const EnvSchema = z.object({
   /** Requêtes max par minute envoyées à chaque fournisseur (0 = illimité) : évite les 429. */
   AI_RPM_GEMINI: z.coerce.number().int().min(0).max(10000).default(12),
   AI_RPM_GROQ: z.coerce.number().int().min(0).max(10000).default(12),
+  /** Double avis : deux IA répondent en parallèle, un arbitre tranche si elles divergent. */
+  AI_CONSENSUS: booleanFromString.default(true),
+  /** Délai (depuis le début de la question) pendant lequel on attend le second avis. */
+  AI_CONSENSUS_WAIT_MS: z.coerce.number().int().min(0).max(60000).default(2500),
 
   ALLOWED_ORIGINS: csv.default([DEFAULT_EXTENSION_ORIGIN]),
   ALLOW_NO_ORIGIN: booleanFromString.default(true),
@@ -74,6 +78,9 @@ export interface AppConfig {
     quotaCooldownMs: number;
     hedgeDelayMs: number;
     rpm: Partial<Record<ProviderName, number>>;
+    /** Double avis + arbitrage (désactivé si absent). */
+    consensus?: boolean;
+    consensusWaitMs?: number;
   };
   security: {
     allowedOrigins: string[];
@@ -131,6 +138,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       quotaCooldownMs: e.AI_QUOTA_COOLDOWN_MS,
       hedgeDelayMs: e.AI_HEDGE_MS,
       rpm: { gemini: e.AI_RPM_GEMINI, groq: e.AI_RPM_GROQ },
+      consensus: e.AI_CONSENSUS,
+      consensusWaitMs: e.AI_CONSENSUS_WAIT_MS,
     },
     security: {
       allowedOrigins: e.ALLOWED_ORIGINS,

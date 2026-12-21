@@ -281,3 +281,70 @@ describe('Cartes voisines', () => {
     expect(new QuestionDetector({ isVisible: isVisibleByStyle }).scanDocument(document)).toBeNull();
   });
 });
+
+describe('Questions qui apparaissent en animation', () => {
+  type FakeAnimation = { playState: string; effect: { target: Element; getComputedTiming: () => { endTime: number } } };
+  let animations: FakeAnimation[] = [];
+  const proto = Element.prototype as unknown as { getAnimations?: (o?: unknown) => FakeAnimation[] };
+
+  beforeEach(() => {
+    animations = [];
+    proto.getAnimations = function (this: Element) {
+      return animations.filter((a) => this === a.effect.target || this.contains(a.effect.target));
+    };
+    return () => {
+      delete proto.getAnimations;
+    };
+  });
+
+  it("attend la fin de l'apparition des propositions et envoie la question COMPLÈTE, une seule fois", async () => {
+    const style = document.createElement('style');
+    style.textContent = '.late { opacity: 0.2 }';
+    document.head.append(style);
+    document.body.innerHTML = `<main><div class="card"><h2>Quel protocole n'est PAS chiffré ?</h2>
+      <div><button>HTTPS</button><button>SSH</button><button>SFTP</button><button class="late">Telnet</button></div></div></main>`;
+    const late = document.querySelector('.late')!;
+    animations = [{ playState: 'running', effect: { target: late, getComputedTiming: () => ({ endTime: 400 }) } }];
+    const { controller, requestAnswer } = setup();
+    await controller.start();
+    await wait(250);
+    // Toujours en cours d'apparition : rien n'est envoyé (la bonne réponse n'est pas encore visible).
+    expect(requestAnswer).not.toHaveBeenCalled();
+    // Fin de l'animation : aucune mutation du DOM, seule la feuille de style change.
+    style.textContent = '.late { opacity: 1 }';
+    animations = [];
+    await wait(300);
+    expect(requestAnswer).toHaveBeenCalledTimes(1);
+    expect(requestAnswer.mock.calls[0]![0].choices).toEqual(['HTTPS', 'SSH', 'SFTP', 'Telnet']);
+    style.remove();
+    controller.destroy();
+  });
+
+  it('une animation sans fin (minuteur qui pulse) ne retarde pas la question', async () => {
+    document.body.innerHTML = `<main><div class="card"><p class="pulse">00:07</p><h2>Quelle est la capitale du Japon ?</h2>
+      <div><button>Kyoto</button><button>Tokyo</button></div></div></main>`;
+    const pulse = document.querySelector('.pulse')!;
+    const button = document.querySelector('button')!;
+    animations = [
+      { playState: 'running', effect: { target: pulse, getComputedTiming: () => ({ endTime: Infinity }) } },
+      { playState: 'running', effect: { target: button, getComputedTiming: () => ({ endTime: Infinity }) } },
+    ];
+    const { controller, requestAnswer } = setup();
+    await controller.start();
+    await wait(150);
+    expect(requestAnswer).toHaveBeenCalledTimes(1);
+    controller.destroy();
+  });
+
+  it("l'attente est bornée : une animation qui traîne ne bloque pas la réponse", async () => {
+    document.body.innerHTML = `<main><div class="card"><h2>Quelle est la capitale du Japon ?</h2>
+      <div><button>Kyoto</button><button>Tokyo</button></div></div></main>`;
+    const button = document.querySelector('button')!;
+    animations = [{ playState: 'running', effect: { target: button, getComputedTiming: () => ({ endTime: 2500 }) } }];
+    const { controller, requestAnswer } = setup();
+    await controller.start();
+    await wait(1100);
+    expect(requestAnswer).toHaveBeenCalledTimes(1);
+    controller.destroy();
+  });
+});

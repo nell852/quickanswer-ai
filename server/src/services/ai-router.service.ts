@@ -23,6 +23,20 @@ export interface AiRouterOptions {
    * jusqu'à ce qu'une place se libère : on ne provoque jamais de 429.
    */
   rpm?: Partial<Record<ProviderName, number>>;
+  /**
+   * Double avis : après la première réponse, délai (depuis le début de la
+   * question) pendant lequel on attend l'avis du second fournisseur.
+   */
+  consensusWaitMs?: number;
+}
+
+export interface GenerateOptions {
+  /** Fournisseur à solliciter en premier (ex. l'arbitre qui raisonne le mieux). */
+  prefer?: ProviderName;
+  /** Pas de requête de secours en parallèle (appel coûteux, une seule réponse voulue). */
+  noHedge?: boolean;
+  /** Délai total accordé (par défaut : timeoutMs). */
+  budgetMs?: number;
 }
 
 export interface RoutedOutput {
@@ -39,6 +53,10 @@ const RPM_WINDOW_MS = 60_000;
 const SLOW_MS = 1200;
 /** Les mesures plus anciennes sont oubliées (le fournisseur a pu se rétablir). */
 const LATENCY_MEMORY_MS = 5 * 60_000;
+/** Si un fournisseur se libère dans ce délai, on patiente au lieu de refuser la question. */
+const MAX_READY_WAIT_MS = 3000;
+/** Après la première réponse, le second avis a toujours au moins ce délai. */
+const MIN_SECOND_OPINION_MS = 500;
 
 /**
  * Orchestration multi-fournisseurs (Groq, Gemini…) :
@@ -131,26 +149,149 @@ export class AiRouter {
     });
   }
 
-  async generate(input: PromptInput, signal: AbortSignal): Promise<RoutedOutput> {
+  /** Fournisseurs disponibles ET dans leur budget (insister auprès d'un fournisseur en quota brûle des tokens). */
+  private readyProviders(): AiProvider[] {
+    return this.configuredProviders().filter((p) => this.isAvailable(p.name) && this.hasBudget(p.name));
+  }
+
+  /**
+   * Attend qu'un fournisseur se libère si c'est l'affaire de quelques secondes
+   * (budget de la minute) ; sinon refuse proprement (503 + délai conseillé).
+   */
+  private async waitForReady(input: PromptInput, signal: AbortSignal, budgetMs: number): Promise<AiProvider[]> {
     const configured = this.configuredProviders();
     if (configured.length === 0) throw Errors.noProvider();
-
-    // Seuls les fournisseurs disponibles ET dans leur budget sont sollicités :
-    // insister auprès d'un fournisseur en quota ne fait que brûler des tokens.
-    const ready = configured.filter((p) => this.isAvailable(p.name) && this.hasBudget(p.name));
-    if (ready.length === 0) {
-      const retryAfter = this.secondsUntilReady(configured);
-      this.logger.warn('ai.throttled', { requestId: input.requestId, retryAfterSec: retryAfter });
-      throw Errors.aiUnavailable(retryAfter);
+    let ready = this.readyProviders();
+    if (ready.length > 0) return ready;
+    const waitMs = this.secondsUntilReady(configured) * 1000;
+    if (waitMs <= Math.min(MAX_READY_WAIT_MS, budgetMs - MIN_TIME_FOR_RETRY_MS)) {
+      this.logger.info('ai.wait_budget', { requestId: input.requestId, waitMs });
+      await sleep(waitMs, signal);
+      if (signal.aborted) throw Errors.cancelled();
+      ready = this.readyProviders();
+      if (ready.length > 0) return ready;
     }
+    const retryAfter = this.secondsUntilReady(configured);
+    this.logger.warn('ai.throttled', { requestId: input.requestId, retryAfterSec: retryAfter });
+    throw Errors.aiUnavailable(retryAfter);
+  }
+
+  /**
+   * Double avis : deux fournisseurs différents répondent EN PARALLÈLE à la même
+   * question. Retourne les deux réponses (ou une seule si l'autre fournisseur est
+   * indisponible, en échec, ou trop lent). La comparaison est faite par l'appelant.
+   */
+  async generatePair(input: PromptInput, signal: AbortSignal): Promise<RoutedOutput[]> {
+    const started = this.now();
+    const ready = await this.waitForReady(input, signal, this.options.timeoutMs);
+    // Seul le modèle multimodal voit les images : un second avis « à l'aveugle » ne vaut rien.
+    if (input.images?.length || ready.length < 2) {
+      return [await this.generate(input, signal, { budgetMs: this.options.timeoutMs - (this.now() - started) })];
+    }
+    const pair = ready.slice(0, 2);
+    const deadline = deadlineSignal(Math.min(this.options.attemptTimeoutMs, this.options.timeoutMs));
+    const overall = AbortSignal.any([signal, deadline.signal]);
+    const controllers = pair.map(() => new AbortController());
+    const starts = pair.map(() => this.now());
+    const results: Array<RoutedOutput | undefined> = [];
+    const errors: unknown[] = [];
+    const waitMs = this.options.consensusWaitMs ?? 2500;
+
+    try {
+      await new Promise<void>((resolve) => {
+        let pending = pair.length;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const done = () => {
+          clearTimeout(timer);
+          overall.removeEventListener('abort', done);
+          resolve();
+        };
+        overall.addEventListener('abort', done, { once: true });
+        pair.forEach((provider, i) => {
+          this.attempt(provider, input, AbortSignal.any([overall, controllers[i]!.signal])).then(
+            (result) => {
+              results[i] = result;
+              if (--pending === 0) return done();
+              // Premier avis reçu : le second a encore un peu de temps, pas plus.
+              if (!timer) {
+                const left = Math.max(MIN_SECOND_OPINION_MS, waitMs - (this.now() - started));
+                timer = setTimeout(done, left);
+              }
+            },
+            (err: unknown) => {
+              errors[i] = err;
+              if (--pending === 0) done();
+            },
+          );
+        });
+      });
+    } finally {
+      deadline.clear();
+      // Avis trop lent : abandonné (économie de tokens), sa lenteur est retenue.
+      pair.forEach((provider, i) => {
+        if (results[i] || errors[i] !== undefined) return;
+        const waited = this.now() - starts[i]!;
+        if (waited > (this.recentLatency(provider.name) ?? 0)) this.noteLatency(provider.name, waited);
+        controllers[i]!.abort(new DOMException('Second avis trop lent.', 'AbortError'));
+      });
+    }
+
+    if (signal.aborted) throw Errors.cancelled();
+    const answers = results.filter((r): r is RoutedOutput => !!r);
+    if (answers.length > 0) return answers;
+
+    // Les deux ont échoué : dernière chance via le routage classique s'il reste du temps.
+    const left = this.options.timeoutMs - (this.now() - started);
+    const lastError = errors.find((e) => e instanceof ProviderError) as ProviderError | undefined;
+    if (left > MIN_TIME_FOR_RETRY_MS && this.readyProviders().length > 0) {
+      return [await this.generate(input, signal, { budgetMs: left })];
+    }
+    throw this.toAppError(lastError);
+  }
+
+  /** Un appel à un fournisseur, avec la comptabilité (budget, latence, pannes). */
+  private async attempt(provider: AiProvider, input: PromptInput, signal: AbortSignal): Promise<RoutedOutput> {
+    this.recordCall(provider.name);
+    const start = this.now();
+    try {
+      const output = await provider.generate(inputFor(provider, input), signal);
+      this.consecutiveFailures.set(provider.name, 0);
+      this.noteLatency(provider.name, this.now() - start);
+      const { model, ...rest } = output;
+      return { output: rest, provider: provider.name, model: model ?? provider.model };
+    } catch (err) {
+      const error =
+        err instanceof ProviderError ? err : new ProviderError(provider.name, 'unavailable', 'Erreur inattendue du fournisseur.');
+      if (!signal.aborted || error.kind === 'timeout') {
+        this.registerFailure(provider.name, error);
+        if (error.kind === 'unavailable' || error.kind === 'timeout') {
+          this.noteLatency(provider.name, this.now() - start + 2000);
+        }
+        this.logger.warn('ai.attempt_failed', {
+          requestId: input.requestId,
+          provider: provider.name,
+          kind: error.kind,
+          httpStatus: error.httpStatus,
+          latencyMs: this.now() - start,
+        });
+      }
+      throw error;
+    }
+  }
+
+  async generate(input: PromptInput, signal: AbortSignal, opts: GenerateOptions = {}): Promise<RoutedOutput> {
+    const budgetMs = Math.max(1, Math.min(opts.budgetMs ?? this.options.timeoutMs, this.options.timeoutMs));
+    const ready = await this.waitForReady(input, signal, budgetMs);
     const queue = [...ready];
+    const preferred = opts.prefer ? queue.findIndex((p) => p.name === opts.prefer) : -1;
+    if (preferred > 0) queue.unshift(...queue.splice(preferred, 1));
     // Question avec images : les modèles qui savent les lire passent en premier.
     if (input.images?.length) {
       queue.sort((a, b) => Number(!!b.supportsImages) - Number(!!a.supportsImages));
       // Seul le modèle multimodal voit l'image : en cas de lenteur ou de 503
       // passagère, il est relancé en parallèle plutôt que de répondre à l'aveugle.
       if (queue[0]?.supportsImages) queue.splice(1, 0, queue[0]);
-    } else if (queue.length >= 2) {
+    } else if (queue.length >= 2 && preferred === -1) {
       // Le prioritaire est lent en ce moment (surcharge) : le plus rapide passe
       // devant, l'autre reste en secours parallèle. Objectif : réponse < 2 s.
       const first = this.recentLatency(queue[0]!.name);
@@ -162,12 +303,12 @@ export class AiRouter {
     }
 
     const startedAt = this.now();
-    const deadline = deadlineSignal(this.options.timeoutMs);
+    const deadline = deadlineSignal(budgetMs);
     const overall = AbortSignal.any([signal, deadline.signal]);
-    const remaining = () => this.options.timeoutMs - (this.now() - startedAt);
+    const remaining = () => budgetMs - (this.now() - startedAt);
 
     try {
-      return await this.runQueue(queue, input, signal, overall, deadline.signal, remaining);
+      return await this.runQueue(queue, input, signal, overall, deadline.signal, remaining, opts.noHedge ? 0 : undefined);
     } finally {
       deadline.clear();
     }
@@ -180,9 +321,10 @@ export class AiRouter {
     overall: AbortSignal,
     deadline: AbortSignal,
     remaining: () => number,
+    hedgeOverride?: number,
   ): Promise<RoutedOutput> {
     return new Promise<RoutedOutput>((resolve, reject) => {
-      const hedgeDelay = this.options.hedgeDelayMs ?? 0;
+      const hedgeDelay = hedgeOverride ?? this.options.hedgeDelayMs ?? 0;
       const running = new Map<AbortController, { name: ProviderName; start: number }>();
       let lastError: ProviderError | undefined;
       let retried = false;
@@ -353,4 +495,16 @@ function inputFor(provider: AiProvider, input: PromptInput): PromptInput {
   if (!input.images?.length || provider.supportsImages) return input;
   const { images, ...rest } = input;
   return { ...rest, unreadImages: images.length };
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    }
+    signal.addEventListener('abort', done, { once: true });
+  });
 }

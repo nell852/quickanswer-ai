@@ -4,6 +4,7 @@ import { Errors } from '../utils/app-error';
 import type { Logger } from '../utils/logger';
 import { canonicalize, questionCacheKey } from '../utils/text';
 import type { AiRouter } from './ai-router.service';
+import type { PromptInput } from './ai/provider';
 import type { CacheService } from './cache.service';
 
 export interface CachedAnswer {
@@ -25,6 +26,22 @@ interface InFlight {
 
 /** Seuil sous lequel une réponse "success" est requalifiée en "uncertain". */
 const UNCERTAIN_THRESHOLD = 0.5;
+/** Temps minimal restant pour lancer un arbitrage (sinon on garde le meilleur avis). */
+const MIN_ARBITRATION_MS = 1500;
+/** Durée maximale d'un arbitrage (la question entière doit tenir en ~6 s). */
+const MAX_ARBITRATION_MS = 4500;
+/** Fournisseur arbitre préféré : modèle à raisonnement (gpt-oss). */
+const ARBITER: ProviderName = 'groq';
+
+export interface QuestionServiceOptions {
+  /**
+   * Double avis : deux IA répondent en parallèle ; si elles divergent, un
+   * arbitre qui raisonne davantage tranche. Une seule réponse finale est renvoyée.
+   */
+  consensus?: boolean;
+  /** Délai total accordé à une question (par défaut 10 s). */
+  timeoutMs?: number;
+}
 
 /**
  * Traitement métier d'une question :
@@ -38,6 +55,7 @@ export class QuestionService {
     private readonly router: AiRouter,
     private readonly cache: CacheService<CachedAnswer>,
     private readonly logger: Logger,
+    private readonly options: QuestionServiceOptions = {},
   ) {}
 
   async answer(req: ValidatedAnswerRequest, signal: AbortSignal): Promise<AnswerResult> {
@@ -53,24 +71,17 @@ export class QuestionService {
     let entry = this.inflight.get(key);
     if (!entry) {
       const controller = new AbortController();
-      const promise = this.router
-        .generate(
-          {
-            requestId: req.requestId,
-            question: req.question,
-            choices: req.choices,
-            language: req.language,
-            context: req.context,
-            multiple: req.multiple,
-            images: req.images,
-          },
-          controller.signal,
-        )
-        .then(({ output, provider, model }) => {
-          const value = postProcess(output, req.choices, provider, model, {
-            multiple: req.multiple,
-            language: req.language,
-          });
+      const input: PromptInput = {
+        requestId: req.requestId,
+        question: req.question,
+        choices: req.choices,
+        language: req.language,
+        context: req.context,
+        multiple: req.multiple,
+        images: req.images,
+      };
+      const promise = (this.options.consensus ? this.consensus(input, controller.signal) : this.single(input, controller.signal))
+        .then((value) => {
           if (value.status !== 'unknown') this.cache.set(key, value);
           return value;
         })
@@ -90,6 +101,71 @@ export class QuestionService {
       return this.toResult(req.requestId, value, false, started);
     } finally {
       if (!signal.aborted) current.waiters--;
+    }
+  }
+
+  private async single(input: PromptInput, signal: AbortSignal): Promise<CachedAnswer> {
+    const { output, provider, model } = await this.router.generate(input, signal);
+    return postProcess(output, input.choices, provider, model, { multiple: input.multiple, language: input.language });
+  }
+
+  /**
+   * Double avis + arbitrage. Deux modèles différents qui donnent la même réponse
+   * se trompent rarement ensemble ; s'ils divergent, un troisième appel avec
+   * davantage de réflexion tranche. Une seule réponse finale est renvoyée :
+   * jamais de réponse provisoire qui serait corrigée ensuite.
+   */
+  private async consensus(input: PromptInput, signal: AbortSignal): Promise<CachedAnswer> {
+    const started = performance.now();
+    const opts = { multiple: input.multiple, language: input.language };
+    const opinions = (await this.router.generatePair(input, signal)).map((r) =>
+      postProcess(r.output, input.choices, r.provider, r.model, opts),
+    );
+    const [a, b] = opinions;
+    if (!b) {
+      this.logger.info('answer.consensus', { requestId: input.requestId, outcome: 'single', provider: a!.provider });
+      return a!;
+    }
+    const verdict = compareOpinions(a!, b, input.choices.length > 0);
+    if (verdict.kind !== 'conflict') {
+      this.logger.info('answer.consensus', { requestId: input.requestId, outcome: verdict.kind });
+      return verdict.value;
+    }
+
+    // Avis divergents : arbitrage avec réflexion approfondie.
+    const left = (this.options.timeoutMs ?? 10_000) - (performance.now() - started);
+    // À défaut d'arbitrage : l'avis le plus sûr, mais signalé comme incertain.
+    const fallback: CachedAnswer = { ...bestOf(a!, b), status: 'uncertain' };
+    if (left < MIN_ARBITRATION_MS) {
+      this.logger.warn('answer.consensus', { requestId: input.requestId, outcome: 'conflict_no_time' });
+      return fallback;
+    }
+    try {
+      const review = [a!, b].map((o) => ({ answer: o.answer, choiceIndices: o.choiceIndices }));
+      const arbiter = await this.router.generate({ ...input, review }, signal, {
+        prefer: ARBITER,
+        noHedge: true,
+        budgetMs: Math.min(left, MAX_ARBITRATION_MS),
+      });
+      const value = postProcess(arbiter.output, input.choices, arbiter.provider, arbiter.model, opts);
+      const sides = [a!, b].filter((o) => sameAnswer(o, value, input.choices.length > 0));
+      this.logger.info('answer.consensus', {
+        requestId: input.requestId,
+        outcome: 'arbitrated',
+        arbiter: arbiter.provider,
+        sidedWith: sides.map((o) => o.provider).join(',') || 'aucun',
+      });
+      if (value.status === 'unknown' || !value.answer) return fallback;
+      // L'arbitre rejoint l'un des deux avis : majorité de 2 contre 1.
+      if (sides.length > 0) {
+        const confidence = Math.max(value.confidence, ...sides.map((o) => o.confidence));
+        return { ...value, confidence: round2(confidence), status: confidence >= UNCERTAIN_THRESHOLD ? 'success' : 'uncertain' };
+      }
+      return value;
+    } catch (err) {
+      if (signal.aborted) throw err;
+      this.logger.warn('answer.consensus', { requestId: input.requestId, outcome: 'arbiter_failed' });
+      return fallback;
     }
   }
 
@@ -157,6 +233,61 @@ export function postProcess(
     provider,
     model,
   };
+}
+
+type Verdict = { kind: 'agree' | 'one_known'; value: CachedAnswer } | { kind: 'conflict' };
+
+/** Deux avis donnent-ils la même réponse ? */
+export function sameAnswer(a: CachedAnswer, b: CachedAnswer, isMcq: boolean): boolean {
+  if (isMcq && a.choiceIndices.length > 0 && b.choiceIndices.length > 0) {
+    return a.choiceIndices.join(',') === b.choiceIndices.join(',');
+  }
+  const x = canonicalize(a.answer);
+  const y = canonicalize(b.answer);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  // Nombres : « 391 » = « 391,0 » = « 391 m² ».
+  const nx = numberIn(x);
+  const ny = numberIn(y);
+  if (nx !== null && ny !== null) return nx === ny;
+  // Réponse courte contenue dans l'autre (« Paris » / « la ville de Paris »).
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  return short.length >= 3 && new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(short)}([^\\p{L}\\p{N}]|$)`, 'u').test(long);
+}
+
+/** Compare deux avis : accord, un seul avis exploitable, ou conflit à arbitrer. */
+export function compareOpinions(a: CachedAnswer, b: CachedAnswer, isMcq: boolean): Verdict {
+  const known = (o: CachedAnswer) => o.status !== 'unknown' && !!o.answer && (!isMcq || o.choiceIndices.length > 0);
+  if (!known(a) && !known(b)) return { kind: 'one_known', value: a };
+  if (!known(a)) return { kind: 'one_known', value: b };
+  if (!known(b)) return { kind: 'one_known', value: a };
+  if (!sameAnswer(a, b, isMcq)) return { kind: 'conflict' };
+  // Deux modèles indépendants d'accord : la confiance est renforcée.
+  const best = bestOf(a, b);
+  const confidence = Math.min(1, Math.max(a.confidence, b.confidence) + 0.1);
+  const bothDoubt = a.status !== 'success' && b.status !== 'success';
+  const status: CachedAnswer['status'] =
+    best.status === 'ambiguous' && bothDoubt ? 'ambiguous' : confidence >= UNCERTAIN_THRESHOLD ? 'success' : 'uncertain';
+  return { kind: 'agree', value: { ...best, confidence: round2(confidence), status } };
+}
+
+/** L'avis le plus sûr de lui. */
+function bestOf(a: CachedAnswer, b: CachedAnswer): CachedAnswer {
+  const rank = (o: CachedAnswer) => (o.status === 'success' ? 1 : 0) + o.confidence;
+  return rank(b) > rank(a) ? b : a;
+}
+
+function numberIn(text: string): number | null {
+  const m = /^[^\d-]*(-?\d+(?:[.,]\d+)?)\D*$/.exec(text);
+  return m ? Number(m[1]!.replace(',', '.')) : null;
+}
+
+function escapeRe(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
 }
 
 function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal, onAbort: () => void): Promise<T> {
