@@ -464,4 +464,15 @@ describe('Vote à trois (Gemini + Groq + OpenRouter)', () => {
     expect(res.body).toMatchObject({ answer: '22', status: 'success' });
     expect(groq.calls[1]?.review).toHaveLength(3);
   });
+
+  it("un votant d'appoint trop lent n'est plus sollicité (son quota est préservé)", async () => {
+    const groq = new FakeProvider('groq', pick(0)).always({ type: 'ok', delayMs: 10, output: pick(0) });
+    const gemini = new FakeProvider('gemini', pick(1)).always({ type: 'ok', delayMs: 10, output: pick(1) });
+    const openrouter = new FakeProvider('openrouter').always({ type: 'hang' });
+    const { app } = setup({ groq, gemini, openrouter, env: { AI_CONSENSUS_WAIT_MS: '200' } });
+    await request(app).post('/api/v1/answer').send(mcq).expect(200);
+    expect(openrouter.calls).toHaveLength(1);
+    await request(app).post('/api/v1/answer').send({ ...mcq, question: 'Quel port utilise HTTPS ?' }).expect(200);
+    expect(openrouter.calls).toHaveLength(1); // mesuré trop lent : écarté du vote suivant
+  });
 });

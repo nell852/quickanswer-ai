@@ -35,7 +35,7 @@ const EnvSchema = z.object({
 
   OPENROUTER_API_KEY: optionalSecret,
   /** Modèles OpenRouter (rotation sur quota), ex. « z-ai/glm-5.3:free ». */
-  OPENROUTER_MODEL: z.string().min(1).default('z-ai/glm-5.3:free,nvidia/nemotron-3-ultra-550b-a55b:free'),
+  OPENROUTER_MODEL: z.string().min(1).default('openrouter/free,nvidia/nemotron-3.5-super-vl:free'),
 
   GEMINI_API_KEY: optionalSecret,
   GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash-lite'),

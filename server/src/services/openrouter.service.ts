@@ -48,7 +48,7 @@ export class OpenRouterService implements AiProvider {
       .split(',')
       .map((m) => m.trim())
       .filter(Boolean);
-    if (this.models.length === 0) this.models = ['z-ai/glm-5.3:free'];
+    if (this.models.length === 0) this.models = ['openrouter/free'];
     this.apiKey = options.apiKey;
     this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.now = options.now ?? Date.now;

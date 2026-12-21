@@ -197,7 +197,12 @@ export class AiRouter {
     let ready = await this.waitForReady(input, signal, this.options.timeoutMs);
     // Seuls les modèles multimodaux voient les images : un avis « à l'aveugle » ne vaut rien.
     if (input.images?.length) ready = ready.filter((p) => p.supportsImages);
-    const panel = ready.slice(0, Math.max(1, opts.size ?? 3));
+    const waitMs = this.options.consensusWaitMs ?? 2500;
+    // Un votant d'appoint trop lent pour arriver à temps (modèles gratuits
+    // engorgés…) n'est pas sollicité : il garderait son quota pour rien. Il reste
+    // disponible en secours, et il est re-testé dès que sa mesure expire (5 min).
+    const tooSlow = (p: AiProvider) => (this.recentLatency(p.name) ?? 0) > waitMs * 1.5;
+    const panel = ready.filter((p, i) => i < 2 || !tooSlow(p)).slice(0, Math.max(1, opts.size ?? 3));
     if (panel.length < 2) {
       return [await this.generate(input, signal, { budgetMs: this.options.timeoutMs - (this.now() - started) })];
     }
@@ -207,7 +212,6 @@ export class AiRouter {
     const starts = panel.map(() => this.now());
     const results: Array<RoutedOutput | undefined> = [];
     const errors: unknown[] = [];
-    const waitMs = this.options.consensusWaitMs ?? 2500;
 
     try {
       await new Promise<void>((resolve) => {
