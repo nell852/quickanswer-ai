@@ -36,6 +36,8 @@ const EnvSchema = z.object({
   OPENROUTER_API_KEY: optionalSecret,
   /** Modèles OpenRouter (rotation sur quota), ex. « z-ai/glm-5.3:free ». */
   OPENROUTER_MODEL: z.string().min(1).default('openrouter/free,nvidia/nemotron-3.5-super-vl:free'),
+  /** Raisonnement OpenRouter : off (le plus rapide, conseillé pour Grok), minimal, low, medium, high. */
+  OPENROUTER_REASONING: z.enum(['off', 'minimal', 'low', 'medium', 'high']).default('low'),
 
   GEMINI_API_KEY: optionalSecret,
   GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash-lite'),
@@ -75,7 +77,7 @@ export interface AppConfig {
   providers: {
     order: ProviderName[];
     groq: { apiKey?: string; model: string };
-    openrouter: { apiKey?: string; model: string };
+    openrouter: { apiKey?: string; model: string; reasoning: 'off' | 'minimal' | 'low' | 'medium' | 'high' };
     gemini: { apiKey?: string; model: string; thinkingBudget: number };
   };
   ai: {
@@ -132,7 +134,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       // Dédoublonne en conservant l'ordre.
       order: [...new Set(e.AI_PROVIDERS)],
       groq: { apiKey: e.GROQ_API_KEY, model: e.GROQ_MODEL },
-      openrouter: { apiKey: e.OPENROUTER_API_KEY, model: e.OPENROUTER_MODEL },
+      openrouter: { apiKey: e.OPENROUTER_API_KEY, model: e.OPENROUTER_MODEL, reasoning: e.OPENROUTER_REASONING },
       gemini: {
         apiKey: e.GEMINI_API_KEY,
         model: e.GEMINI_MODEL,

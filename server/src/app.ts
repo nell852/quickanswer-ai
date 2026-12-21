@@ -46,7 +46,11 @@ export function createProviders(config: AppConfig): AiProvider[] {
       case 'groq':
         return new GroqService({ apiKey: config.providers.groq.apiKey, model: config.providers.groq.model });
       case 'openrouter':
-        return new OpenRouterService({ apiKey: config.providers.openrouter.apiKey, model: config.providers.openrouter.model });
+        return new OpenRouterService({
+          apiKey: config.providers.openrouter.apiKey,
+          model: config.providers.openrouter.model,
+          reasoning: config.providers.openrouter.reasoning,
+        });
       default:
         return new GeminiService({
           apiKey: config.providers.gemini.apiKey,

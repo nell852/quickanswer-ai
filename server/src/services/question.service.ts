@@ -30,6 +30,8 @@ const UNCERTAIN_THRESHOLD = 0.5;
 const MIN_ARBITRATION_MS = 1500;
 /** Durée maximale d'un arbitrage (la question entière doit tenir en ~6 s). */
 const MAX_ARBITRATION_MS = 4500;
+/** Objectif de durée totale d'une question (le joueur a ~8 s pour cliquer). */
+const TARGET_TOTAL_MS = 6500;
 /** Fournisseur arbitre préféré : modèle à raisonnement (gpt-oss). */
 const ARBITER: ProviderName = 'groq';
 
@@ -143,7 +145,8 @@ export class QuestionService {
     const contenders = verdict.contenders;
 
     // Avis divergents : arbitrage avec réflexion approfondie.
-    const left = (this.options.timeoutMs ?? 10_000) - (performance.now() - started);
+    const elapsed = performance.now() - started;
+    const left = Math.min((this.options.timeoutMs ?? 10_000) - elapsed, TARGET_TOTAL_MS - elapsed);
     // À défaut d'arbitrage : l'avis le plus sûr, mais signalé comme incertain.
     const fallback: CachedAnswer = { ...contenders.reduce(bestOf), status: 'uncertain' };
     if (left < MIN_ARBITRATION_MS) {
@@ -208,10 +211,23 @@ export function postProcess(
 
   if (choices.length > 0) {
     const canonicalChoices = choices.map(canonicalize);
+    // Proposition(s) citée(s) en toutes lettres dans "answer" (texte exact et sans doublon).
+    const parts = options.multiple ? answer.split(/\s*[;\n]\s*/) : [answer];
+    const fromText = parts.map((p) => {
+      const c = canonicalize(p);
+      return canonicalChoices.filter((x) => x === c).length === 1 ? canonicalChoices.indexOf(c) : -1;
+    });
+    const textIndices = fromText.every((i) => i !== -1) ? [...new Set(fromText)].sort((a, b) => a - b) : [];
     if (indices.length === 0) {
       // Index absent : on retrouve la (les) proposition(s) à partir du texte.
-      const parts = options.multiple ? answer.split(/\s*[;\n]\s*/) : [answer];
-      indices = parts.map((p) => canonicalChoices.indexOf(canonicalize(p))).filter((i) => i !== -1);
+      indices = fromText.filter((i) => i !== -1);
+    } else if (
+      textIndices.length > 0 &&
+      textIndices.join(',') !== [...new Set(indices)].sort((a, b) => a - b).join(',')
+    ) {
+      // Le modèle a écrit la bonne proposition mais un index incohérent (décalage
+      // d'une case, comptage à partir de 1…) : le texte, explicite, fait foi.
+      indices = textIndices;
     }
     // QCM à réponse unique : une seule proposition, celle que le modèle a citée en premier.
     if (!options.multiple && indices.length > 1) {

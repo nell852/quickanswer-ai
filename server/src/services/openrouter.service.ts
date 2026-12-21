@@ -15,19 +15,33 @@ const MODEL_QUOTA_PAUSE_MS = 60_000;
 /** Crédits insuffisants (402) : inutile de réessayer avant longtemps. */
 const NO_CREDIT_PAUSE_MS = 60 * 60_000;
 
+export type ReasoningLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high';
+const NEXT_LEVEL: Record<ReasoningLevel, Exclude<ReasoningLevel, 'off'>> = {
+  off: 'low',
+  minimal: 'low',
+  low: 'medium',
+  medium: 'high',
+  high: 'high',
+};
+
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 export interface OpenRouterOptions {
   apiKey?: string;
   /** Un modèle ou une liste séparée par des virgules (rotation sur quota). */
   model: string;
+  /**
+   * Raisonnement en temps normal : « off » = réponse directe (le plus rapide,
+   * ex. Grok), « low », « medium »… Un arbitrage monte d'un cran.
+   */
+  reasoning?: ReasoningLevel;
   fetchImpl?: FetchLike;
   now?: () => number;
 }
 
 /** Modèles qui savent lire les images (d'après leur nom). */
 export function isVisionModel(model: string): boolean {
-  return /(-vl\b|-vl[:-]|vision|omni|gemma-4|gemini|gpt-4o|gpt-5|llama-4|pixtral)/i.test(model);
+  return /(-vl\b|-vl[:-]|vision|omni|gemma-4|gemini|gpt-4o|gpt-5|llama-4|pixtral|grok-4)/i.test(model);
 }
 
 /**
@@ -42,8 +56,10 @@ export class OpenRouterService implements AiProvider {
   private readonly fetchImpl: FetchLike;
   private readonly modelPausedUntil = new Map<string, number>();
   private readonly now: () => number;
+  private readonly reasoning: ReasoningLevel;
 
   constructor(options: OpenRouterOptions) {
+    this.reasoning = options.reasoning ?? 'low';
     this.models = options.model
       .split(',')
       .map((m) => m.trim())
@@ -120,9 +136,9 @@ export class OpenRouterService implements AiProvider {
       response_format: { type: 'json_object' },
       temperature: 0.1,
       max_tokens: input.review ? 4096 : 2048,
-      // Raisonnement court en temps normal, approfondi pour un arbitrage ;
+      // Raisonnement réglable en temps normal, plus poussé pour un arbitrage ;
       // le texte du raisonnement n'est pas renvoyé (seul le JSON compte).
-      reasoning: { effort: input.review ? 'medium' : 'low', exclude: true },
+      reasoning: reasoningParam(input.review ? NEXT_LEVEL[this.reasoning] : this.reasoning),
     };
 
     let response: Response;
@@ -180,4 +196,8 @@ function toProviderError(err: unknown, signal: AbortSignal): ProviderError {
     return new ProviderError('openrouter', kind, kind === 'timeout' ? 'Délai OpenRouter dépassé.' : 'Requête annulée.');
   }
   return new ProviderError('openrouter', 'unavailable', 'OpenRouter injoignable (erreur réseau).');
+}
+
+function reasoningParam(level: ReasoningLevel): { enabled: false } | { effort: string; exclude: true } {
+  return level === 'off' ? { enabled: false } : { effort: level, exclude: true };
 }

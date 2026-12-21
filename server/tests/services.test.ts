@@ -250,3 +250,41 @@ describe('Budget et surcharge', () => {
     await expect(router.generate(input, new AbortController().signal)).resolves.toMatchObject({ provider: 'gemini' });
   });
 });
+
+describe('Cohérence texte / index', () => {
+  it("le texte exact d'une proposition l'emporte sur un index incohérent", () => {
+    const v = postProcess(
+      { answer: '3', confidence: 0.9, status: 'success', language: 'fr', choiceIndex: 2, choiceIndices: [2] },
+      ['2', '3', '4', '5'],
+      'openrouter',
+      'm',
+    );
+    expect(v).toMatchObject({ answer: '3', choiceIndex: 1, choiceIndices: [1] });
+  });
+
+  it('plusieurs réponses : idem ; texte reformulé ou ambigu : index conservé', () => {
+    const multi = postProcess(
+      { answer: 'HTTPS ; SSH', confidence: 0.9, status: 'success', language: 'fr', choiceIndex: null, choiceIndices: [1, 2] },
+      ['FTP', 'HTTPS', 'SSH', 'Telnet'],
+      'groq',
+      'm',
+      { multiple: true },
+    );
+    expect(multi.choiceIndices).toEqual([1, 2]);
+    const shifted = postProcess(
+      { answer: 'HTTPS ; SSH', confidence: 0.9, status: 'success', language: 'fr', choiceIndex: null, choiceIndices: [2, 3] },
+      ['FTP', 'HTTPS', 'SSH', 'Telnet'],
+      'groq',
+      'm',
+      { multiple: true },
+    );
+    expect(shifted.choiceIndices).toEqual([1, 2]);
+    const reworded = postProcess(
+      { answer: 'Le protocole SSH', confidence: 0.9, status: 'success', language: 'fr', choiceIndex: 2, choiceIndices: [2] },
+      ['FTP', 'HTTPS', 'SSH', 'Telnet'],
+      'groq',
+      'm',
+    );
+    expect(reworded.choiceIndices).toEqual([2]);
+  });
+});

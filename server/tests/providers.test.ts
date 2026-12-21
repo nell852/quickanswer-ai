@@ -228,6 +228,17 @@ describe('OpenRouterService (fetch simulé)', () => {
     await expect(service.generate(input, new AbortController().signal)).rejects.toMatchObject({ kind: 'unavailable', httpStatus: 502 });
   });
 
+  it('raisonnement « off » (Grok) : réponse directe ; arbitrage : raisonnement court', async () => {
+    const fetchImpl = vi.fn(async () => ok(goodJson));
+    const service = new OpenRouterService({ apiKey: 'k', model: 'x-ai/grok-4.20', reasoning: 'off', fetchImpl });
+    await service.generate(input, new AbortController().signal);
+    await service.generate({ ...input, review: [{ answer: 'A', choiceIndices: [] }] }, new AbortController().signal);
+    const bodies = fetchImpl.mock.calls.map((c) => JSON.parse(String((c as unknown as [string, RequestInit])[1].body)));
+    expect(bodies[0].reasoning).toEqual({ enabled: false });
+    expect(bodies[1].reasoning).toEqual({ effort: 'low', exclude: true });
+    expect(service.supportsImages).toBe(true);
+  });
+
   it('sans clé : non configuré ; modèles de vision reconnus', () => {
     expect(new OpenRouterService({ model: 'm' }).isConfigured()).toBe(false);
     expect(isVisionModel('nvidia/nemotron-3.5-super-vl:free')).toBe(true);
