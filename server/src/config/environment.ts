@@ -1,0 +1,145 @@
+import { z } from 'zod';
+import type { ProviderName } from '@quickanswer/shared';
+
+export const APP_VERSION = '1.0.0';
+export const DEFAULT_EXTENSION_ORIGIN = 'chrome-extension://ejodhobdanckpjdgjplpdbgbacojjioj';
+
+const booleanFromString = z
+  .enum(['true', 'false', '1', '0', 'yes', 'no'])
+  .transform((v) => v === 'true' || v === '1' || v === 'yes');
+
+const csv = z.string().transform((v) =>
+  v
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
+
+/** Les chaînes vides du .env sont traitées comme "non définies". */
+const optionalSecret = z
+  .string()
+  .optional()
+  .transform((v) => (v && v.trim() ? v.trim() : undefined));
+
+const EnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  HOST: z.string().default('127.0.0.1'),
+
+  AI_PROVIDERS: csv
+    .pipe(z.array(z.enum(['groq', 'gemini'])).min(1))
+    .default(['gemini', 'groq']),
+
+  GROQ_API_KEY: optionalSecret,
+  GROQ_MODEL: z.string().min(1).default('openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b'),
+
+  GEMINI_API_KEY: optionalSecret,
+  GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash-lite'),
+  GEMINI_THINKING_BUDGET: z.coerce.number().int().min(-1).max(24576).default(0),
+
+  AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(10000),
+  AI_ATTEMPT_TIMEOUT_MS: z.coerce.number().int().min(500).max(60000).default(6000),
+  AI_QUOTA_COOLDOWN_MS: z.coerce.number().int().min(0).max(3_600_000).default(60000),
+  AI_HEDGE_MS: z.coerce.number().int().min(0).max(60000).default(1000),
+  /** Requêtes max par minute envoyées à chaque fournisseur (0 = illimité) : évite les 429. */
+  AI_RPM_GEMINI: z.coerce.number().int().min(0).max(10000).default(12),
+  AI_RPM_GROQ: z.coerce.number().int().min(0).max(10000).default(12),
+
+  ALLOWED_ORIGINS: csv.default([DEFAULT_EXTENSION_ORIGIN]),
+  ALLOW_NO_ORIGIN: booleanFromString.default(true),
+
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60000),
+  RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(60),
+
+  CACHE_TTL_MS: z.coerce.number().int().min(0).default(86_400_000),
+  CACHE_MAX_ENTRIES: z.coerce.number().int().min(0).default(1000),
+
+  SERVE_DEMO: booleanFromString.default(true),
+  LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+});
+
+export interface AppConfig {
+  env: 'development' | 'production' | 'test';
+  version: string;
+  port: number;
+  host: string;
+  providers: {
+    order: ProviderName[];
+    groq: { apiKey?: string; model: string };
+    gemini: { apiKey?: string; model: string; thinkingBudget: number };
+  };
+  ai: {
+    timeoutMs: number;
+    attemptTimeoutMs: number;
+    quotaCooldownMs: number;
+    hedgeDelayMs: number;
+    rpm: Partial<Record<ProviderName, number>>;
+  };
+  security: {
+    allowedOrigins: string[];
+    allowNoOrigin: boolean;
+    rateLimit: { windowMs: number; max: number };
+  };
+  cache: { ttlMs: number; maxEntries: number };
+  limits: { maxQuestionLength: number; maxChoices: number; maxChoiceLength: number };
+  serveDemo: boolean;
+  logLevel: 'debug' | 'info' | 'warn' | 'error';
+}
+
+export const LIMITS = {
+  maxQuestionLength: 1000,
+  maxChoices: 10,
+  maxChoiceLength: 300,
+  /** Texte de la page autour de la question (consigne, extrait, code…). */
+  maxContextLength: 2000,
+  /** Images d'une question (réduites par l'extension à 768 px, JPEG). */
+  maxImages: 4,
+  maxImageBase64: 700_000,
+} as const;
+
+/**
+ * Lit et valide la configuration. Lève une erreur explicite (sans jamais
+ * afficher la valeur des secrets) si une variable est invalide.
+ */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const parsed = EnvSchema.safeParse(env);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((i) => `  - ${i.path.join('.') || '(racine)'} : ${i.message}`)
+      .join('\n');
+    throw new Error(`Configuration invalide (fichier .env) :\n${details}`);
+  }
+  const e = parsed.data;
+  return {
+    env: e.NODE_ENV,
+    version: APP_VERSION,
+    port: e.PORT,
+    host: e.HOST,
+    providers: {
+      // Dédoublonne en conservant l'ordre.
+      order: [...new Set(e.AI_PROVIDERS)],
+      groq: { apiKey: e.GROQ_API_KEY, model: e.GROQ_MODEL },
+      gemini: {
+        apiKey: e.GEMINI_API_KEY,
+        model: e.GEMINI_MODEL,
+        thinkingBudget: e.GEMINI_THINKING_BUDGET,
+      },
+    },
+    ai: {
+      timeoutMs: e.AI_TIMEOUT_MS,
+      attemptTimeoutMs: Math.min(e.AI_ATTEMPT_TIMEOUT_MS, e.AI_TIMEOUT_MS),
+      quotaCooldownMs: e.AI_QUOTA_COOLDOWN_MS,
+      hedgeDelayMs: e.AI_HEDGE_MS,
+      rpm: { gemini: e.AI_RPM_GEMINI, groq: e.AI_RPM_GROQ },
+    },
+    security: {
+      allowedOrigins: e.ALLOWED_ORIGINS,
+      allowNoOrigin: e.ALLOW_NO_ORIGIN,
+      rateLimit: { windowMs: e.RATE_LIMIT_WINDOW_MS, max: e.RATE_LIMIT_MAX },
+    },
+    cache: { ttlMs: e.CACHE_TTL_MS, maxEntries: e.CACHE_MAX_ENTRIES },
+    limits: { ...LIMITS },
+    serveDemo: e.SERVE_DEMO,
+    logLevel: e.LOG_LEVEL,
+  };
+}

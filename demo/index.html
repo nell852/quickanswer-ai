@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Démo QuickAnswer AI — Quiz de culture générale</title>
+    <link rel="stylesheet" href="./demo.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">🧠 Quiz Express <span class="tag">page de démonstration</span></div>
+      <div class="score">Score : <strong id="score">0</strong> / <span id="total">0</span></div>
+    </header>
+
+    <main>
+      <p class="intro">
+        Cette page simule un site de quiz dynamique (application monopage) : les questions changent
+        sans rechargement. Elle sert à vérifier que QuickAnswer AI détecte chaque nouvelle question
+        et affiche la réponse automatiquement.
+      </p>
+
+      <!-- Leurre : question cachée, ne doit jamais être détectée -->
+      <div style="display: none">
+        <p>Quelle est la couleur du cheval blanc d'Henri IV ?</p>
+      </div>
+
+      <article id="game" class="card" aria-live="polite">
+        <div class="progress"><span id="progress-label">Question 1 / 6</span><div class="bar"><div id="bar"></div></div></div>
+        <div id="question-zone" class="question-zone"></div>
+        <div id="answers" class="answers"></div>
+        <p id="feedback" class="feedback"></p>
+      </article>
+
+      <div class="controls">
+        <button id="next" class="primary">Question suivante →</button>
+        <label class="auto"><input type="checkbox" id="auto" /> Enchaînement automatique (8 s)</label>
+      </div>
+    </main>
+
+    <aside id="cookie" class="cookie">
+      <p>Ce site utilise des cookies pour mesurer l'audience. Acceptez-vous les cookies ?</p>
+      <button id="cookie-ok">OK</button>
+    </aside>
+
+    <script src="./demo.js"></script>
+  </body>
+</html>

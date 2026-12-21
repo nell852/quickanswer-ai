@@ -1,0 +1,189 @@
+import { describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config/environment';
+import { AiRouter } from '../src/services/ai-router.service';
+import { ProviderError, deadlineSignal } from '../src/services/ai/provider';
+import { CacheService } from '../src/services/cache.service';
+import { postProcess } from '../src/services/question.service';
+import { questionCacheKey } from '../src/utils/text';
+import { silentLogger } from '../src/utils/logger';
+import { FakeProvider, quotaError } from './helpers';
+
+const input = { requestId: 'r1', question: 'Qui a peint la Joconde ?', choices: [], language: 'fr' };
+const routerOptions = { timeoutMs: 2000, attemptTimeoutMs: 1000, quotaCooldownMs: 60_000 };
+
+describe('AiRouter', () => {
+  it('retente une fois sur le dernier fournisseur en cas d\'erreur transitoire', async () => {
+    const groq = new FakeProvider('groq').next({
+      type: 'error',
+      error: new ProviderError('groq', 'unavailable', '503'),
+    });
+    const router = new AiRouter([groq], routerOptions, silentLogger);
+    const res = await router.generate(input, new AbortController().signal);
+    expect(res.provider).toBe('groq');
+    expect(groq.calls).toHaveLength(2);
+  });
+
+  it('bascule après un délai par tentative dépassé', async () => {
+    const groq = new FakeProvider('groq').always({ type: 'hang' });
+    const gemini = new FakeProvider('gemini');
+    const router = new AiRouter([groq, gemini], { ...routerOptions, attemptTimeoutMs: 200 }, silentLogger);
+    const res = await router.generate(input, new AbortController().signal);
+    expect(res.provider).toBe('gemini');
+  });
+
+  it('réessaie un fournisseur en pause quand plus aucun autre n\'est disponible', async () => {
+    let now = 1_000_000;
+    const groq = new FakeProvider('groq').next({ type: 'error', error: quotaError('groq', 10_000) });
+    const router = new AiRouter([groq], routerOptions, silentLogger, () => now);
+    await expect(router.generate(input, new AbortController().signal)).rejects.toMatchObject({
+      code: 'AI_UNAVAILABLE',
+    });
+    expect(router.isAvailable('groq')).toBe(false);
+    now += 11_000;
+    expect(router.isAvailable('groq')).toBe(true);
+    const ok = await router.generate(input, new AbortController().signal);
+    expect(ok.provider).toBe('groq');
+  });
+
+  it('respecte le budget par minute : bascule, puis refuse sans appeler personne', async () => {
+    let now = 1_000_000;
+    const gemini = new FakeProvider('gemini');
+    const groq = new FakeProvider('groq');
+    const router = new AiRouter([gemini, groq], { ...routerOptions, rpm: { gemini: 2, groq: 1 } }, silentLogger, () => now);
+    const signal = new AbortController().signal;
+    expect((await router.generate(input, signal)).provider).toBe('gemini');
+    expect((await router.generate(input, signal)).provider).toBe('gemini');
+    expect((await router.generate(input, signal)).provider).toBe('groq');
+    // Plus aucun budget : réponse immédiate « réessayez dans X s », aucun appel (pas de 429).
+    await expect(router.generate(input, signal)).rejects.toMatchObject({ code: 'AI_UNAVAILABLE', retryAfterSec: 60 });
+    expect(gemini.calls).toHaveLength(2);
+    expect(groq.calls).toHaveLength(1);
+    now += 61_000;
+    expect((await router.generate(input, signal)).provider).toBe('gemini');
+  });
+
+  it('fournisseur prioritaire surchargé : le plus rapide passe devant pour les questions suivantes', async () => {
+    const gemini = new FakeProvider('gemini').next({ type: 'hang' });
+    const groq = new FakeProvider('groq');
+    const router = new AiRouter([gemini, groq], { ...routerOptions, timeoutMs: 5000, hedgeDelayMs: 1300 }, silentLogger);
+    const signal = new AbortController().signal;
+    // Gemini ne répond pas en 1,3 s : Groq (secours parallèle) l'emporte.
+    expect((await router.generate(input, signal)).provider).toBe('groq');
+    expect(router.recentLatency('gemini')).toBeGreaterThan(1200);
+    // Question suivante : Groq est interrogé en premier, sans attendre Gemini.
+    expect((await router.generate(input, signal)).provider).toBe('groq');
+    expect(gemini.calls).toHaveLength(1);
+    expect(groq.calls).toHaveLength(2);
+  });
+
+  it('question à image : le modèle multimodal est relancé avant de répondre à l’aveugle', async () => {
+    const gemini = new FakeProvider('gemini').next({ type: 'error', error: new ProviderError('gemini', 'unavailable', '503', undefined, 503) });
+    gemini.supportsImages = true;
+    const groq = new FakeProvider('groq');
+    const router = new AiRouter([gemini, groq], routerOptions, silentLogger);
+    const image = { mime: 'image/jpeg' as const, data: 'A'.repeat(64) };
+    const res = await router.generate({ ...input, images: [image] }, new AbortController().signal);
+    expect(res.provider).toBe('gemini');
+    expect(gemini.calls).toHaveLength(2);
+    expect(groq.calls).toHaveLength(0);
+  });
+
+  it('n’insiste pas auprès d’un fournisseur en pause pour quota', async () => {
+    const now = 1_000_000;
+    const groq = new FakeProvider('groq').next({ type: 'error', error: quotaError('groq', 10_000) });
+    const router = new AiRouter([groq], routerOptions, silentLogger, () => now);
+    const signal = new AbortController().signal;
+    await expect(router.generate(input, signal)).rejects.toMatchObject({ code: 'AI_UNAVAILABLE' });
+    await expect(router.generate(input, signal)).rejects.toMatchObject({ code: 'AI_UNAVAILABLE', retryAfterSec: 10 });
+    expect(groq.calls).toHaveLength(1);
+  });
+
+  it('propage l\'annulation par l\'appelant', async () => {
+    const groq = new FakeProvider('groq').always({ type: 'hang' });
+    const router = new AiRouter([groq], routerOptions, silentLogger);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 50);
+    await expect(router.generate(input, controller.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
+  });
+});
+
+describe('deadlineSignal', () => {
+  it('annule avec une raison TimeoutError, et clear() empêche l’annulation', async () => {
+    const fired = deadlineSignal(30);
+    const cleared = deadlineSignal(30);
+    cleared.clear();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(fired.signal.aborted).toBe(true);
+    expect((fired.signal.reason as Error).name).toBe('TimeoutError');
+    expect(cleared.signal.aborted).toBe(false);
+  });
+});
+
+describe('postProcess', () => {
+  it('déduit l\'index du QCM à partir du texte', () => {
+    const out = postProcess(
+      { answer: 'pacifique', confidence: 0.9, status: 'success', language: 'fr', choiceIndex: null },
+      ['Atlantique', 'Pacifique'],
+      'groq',
+      'm',
+    );
+    expect(out.choiceIndex).toBe(1);
+  });
+
+  it('remplace une reformulation par le texte exact de la proposition', () => {
+    const out = postProcess(
+      { answer: "L'océan Pacifique", confidence: 0.9, status: 'success', language: 'fr', choiceIndex: 1 },
+      ['Atlantique', 'Pacifique'],
+      'groq',
+      'm',
+    );
+    expect(out.answer).toBe('Pacifique');
+  });
+
+  it('requalifie une faible confiance en réponse incertaine', () => {
+    const out = postProcess(
+      { answer: 'Peut-être 1789', confidence: 0.3, status: 'success', language: 'fr', choiceIndex: null },
+      [],
+      'gemini',
+      'm',
+    );
+    expect(out.status).toBe('uncertain');
+  });
+});
+
+describe('CacheService', () => {
+  it('expire les entrées et évince la plus ancienne (LRU)', () => {
+    let now = 0;
+    const cache = new CacheService<string>(2, 1000, () => now);
+    cache.set('a', 'A');
+    cache.set('b', 'B');
+    cache.get('a'); // a devient la plus récente
+    cache.set('c', 'C'); // évince b
+    expect(cache.get('b')).toBeUndefined();
+    expect(cache.get('a')).toBe('A');
+    now = 2000;
+    expect(cache.get('a')).toBeUndefined();
+  });
+
+  it('produit des clés insensibles à la casse et aux espaces', () => {
+    expect(questionCacheKey('Quelle est la capitale ?', [], 'fr')).toBe(
+      questionCacheKey('  quelle   est la CAPITALE?', [], 'fr'),
+    );
+    expect(questionCacheKey('Q ?', ['a', 'b'], 'fr')).not.toBe(questionCacheKey('Q ?', ['b', 'a'], 'fr'));
+  });
+});
+
+describe('Configuration', () => {
+  it('applique des valeurs par défaut raisonnables', () => {
+    const c = loadConfig({});
+    expect(c.port).toBe(3000);
+    expect(c.host).toBe('127.0.0.1');
+    expect(c.providers.order).toEqual(['gemini', 'groq']);
+    expect(c.providers.groq.apiKey).toBeUndefined();
+  });
+
+  it('traite les clés vides comme absentes et refuse un fournisseur inconnu', () => {
+    expect(loadConfig({ GROQ_API_KEY: '   ' }).providers.groq.apiKey).toBeUndefined();
+    expect(() => loadConfig({ AI_PROVIDERS: 'openai' })).toThrow(/Configuration invalide/);
+  });
+});

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Démo QuickAnswer AI — Quiz intégré dans une iframe</title>
+    <link rel="stylesheet" href="./demo.css" />
+    <link rel="stylesheet" href="./cadre.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">🎓 Campus en ligne <span class="tag">démo : quiz dans une iframe</span></div>
+    </header>
+    <main>
+      <p class="intro">
+        Comme sur une plateforme de formation, le quiz ci-dessous est affiché dans une
+        <strong>iframe</strong> servie par une autre origine (<code id="frame-origin"></code>).
+        QuickAnswer AI y détecte les questions et affiche les réponses dans le panneau de cette page.
+      </p>
+      <iframe id="quiz-frame" class="quiz-frame" title="Quiz intégré"></iframe>
+    </main>
+    <script src="./cadre.js"></script>
+  </body>
+</html>

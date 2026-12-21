@@ -1,0 +1,29 @@
+{
+  "name": "quickanswer-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "QuickAnswer AI — extension Chrome de détection automatique de questions et de réponse par IA (Groq / Gemini).",
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "extension"
+  ],
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n server,extension -c blue,magenta \"npm run dev -w server\" \"npm run dev -w extension\"",
+    "build": "npm run build -w server && npm run build -w extension",
+    "start": "npm run start -w server",
+    "test": "npm run test -w server && npm run test -w extension",
+    "test:e2e": "npm run build -w extension && playwright test",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w extension"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0",
+    "@types/node": "^20.19.0",
+    "concurrently": "^9.2.0",
+    "typescript": "~5.9.3"
+  }
+}

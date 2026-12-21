@@ -1,0 +1,52 @@
+/* Styles volontairement "hostiles" pour vérifier l'isolation du panneau (Shadow DOM). */
+html { font-size: 62.5%; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 1.7rem;
+  background: #f3efe6;
+  color: #2b2620;
+}
+button { font: inherit; cursor: pointer; }
+.topbar {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 1.6rem 3.2rem; background: #2b2620; color: #f3efe6;
+}
+.brand { font-weight: bold; font-size: 2rem; }
+.tag { font-size: 1.2rem; font-weight: normal; opacity: .7; margin-left: .8rem; }
+main { max-width: 72rem; margin: 3.2rem auto; padding: 0 1.6rem; }
+.intro { font-size: 1.5rem; line-height: 1.6; color: #6b6255; }
+.card { background: #fffdf8; border: 1px solid #e2d9c8; border-radius: 1.2rem; padding: 2.4rem; box-shadow: 0 2px 0 #e2d9c8; }
+.progress { display: flex; align-items: center; gap: 1.2rem; font-size: 1.3rem; color: #8a7f6e; }
+.bar { flex: 1; height: .6rem; background: #eee6d6; border-radius: 1rem; overflow: hidden; }
+#bar { height: 100%; background: #c8693a; width: 0; transition: width .3s; }
+.question-zone h2 { font-size: 2.4rem; margin: 2rem 0; line-height: 1.3; }
+.answers { display: grid; gap: 1rem; }
+.answers button {
+  text-align: left; padding: 1.2rem 1.6rem; border-radius: .8rem;
+  border: 1px solid #d8ccb6; background: #fff; font-size: 1.6rem;
+}
+.answers button:hover { background: #faf4e8; }
+.answers button.good { background: #e3f2df; border-color: #8cc084; }
+.answers button.bad { background: #f8e1dc; border-color: #e09a8c; }
+.answers input { width: 100%; padding: 1.2rem; font-size: 1.6rem; border: 1px solid #d8ccb6; border-radius: .8rem; }
+.feedback { min-height: 2.4rem; font-style: italic; color: #6b6255; }
+.controls { display: flex; align-items: center; gap: 2rem; margin-top: 2rem; }
+.primary { background: #c8693a; color: #fff; border: 0; border-radius: .8rem; padding: 1.2rem 2rem; }
+.auto { font-size: 1.4rem; color: #6b6255; }
+.cookie {
+  position: fixed; left: 1.6rem; bottom: 1.6rem; max-width: 36rem;
+  background: #2b2620; color: #f3efe6; padding: 1.6rem; border-radius: 1rem; font-size: 1.4rem;
+}
+.cookie p { margin: 0 0 1rem; }
+.cookie button { background: #f3efe6; border: 0; border-radius: .6rem; padding: .6rem 1.4rem; }
+
+/* Questions avec contexte, cases à cocher et image */
+.question-zone .statement { font-size: 1.5rem; color: #6b5d45; margin: 1.6rem 0 .8rem; }
+.question-zone .code { background: #1f1d1a; color: #f3efe6; padding: 1.2rem 1.4rem; border-radius: .8rem; font-size: 1.45rem; line-height: 1.5; overflow-x: auto; }
+.question-zone .illustration { display: block; margin: 1.6rem 0 0; border-radius: .6rem; box-shadow: 0 2px 10px rgba(0, 0, 0, .12); }
+.answers .hint { margin: 0; font-size: 1.35rem; color: #8a7a5c; }
+.answers .check { display: flex; align-items: center; gap: .8rem; padding: 1.2rem 1.4rem; border: 1px solid #e6dcc8; border-radius: .8rem; background: #fff; font-size: 1.6rem; cursor: pointer; }
+.answers .check input { width: 1.8rem; height: 1.8rem; }
+.answers .validate { justify-self: start; padding: .9rem 2rem; border-radius: .8rem; border: 0; background: #2b2a27; color: #fff; }

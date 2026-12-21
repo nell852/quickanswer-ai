@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "QuickAnswer AI",
+  "short_name": "QuickAnswer",
+  "version": "1.0.0",
+  "description": "Détecte automatiquement les questions d'un site autorisé et affiche une réponse IA dans un panneau flottant.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjkPdotDR5KrnfyqsXGP6q5y43hlWG4v268OVFIjTOM7VmpGjqgep1LIw/tHKYI7umJl8NQaD4dMF6u/VoxEeZUgMoV2/kdgpGSYQyG2EFWwzCztZqYLPdGIA0DvTZ4XVcvfvTUvN72WpFxo4utuml5ZIaRsk/f6bwzoT1b+hfH8cTbzHdPWWygaNw7VxW96ImD6MqA2Dojzq8B7LgQN1DC878931T2/lbBoSVoDjbNRfhvZRA02wPaT5XEb1IuS38NMFX9tc6FRXNLCEqSkicFGoiX7ZUzxSG5SYhtCdRFY58ZMaSZH86I3b3aJkfp4aoWBkQOoveP79i/Z4KYYgNQIDAQAB",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "QuickAnswer AI",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png"
+    }
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "permissions": ["storage", "scripting", "activeTab"],
+  "host_permissions": ["http://localhost/*", "http://127.0.0.1/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "web_accessible_resources": [
+    {
+      "resources": ["fonts/*"],
+      "matches": ["https://*/*", "http://*/*"]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}

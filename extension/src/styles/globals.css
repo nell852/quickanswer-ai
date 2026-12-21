@@ -1,0 +1,219 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Ce fichier est injecté tel quel dans le Shadow DOM du panneau (isolation
+ * complète vis-à-vis des styles du site) et importé par la popup.
+ * Toutes les unités rem sont converties en px au build (cf. postcss.config.js).
+ */
+
+:host {
+  all: initial;
+}
+
+@layer base {
+  :host,
+  .qa-popup {
+    font-family: theme('fontFamily.sans');
+    font-feature-settings: 'cv11', 'ss01', 'ss03';
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    line-height: 1.5;
+    color-scheme: light;
+  }
+
+  .dark {
+    color-scheme: dark;
+  }
+
+  button {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(120, 120, 130, 0.25);
+    border-radius: 8px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Halo « bonne réponse » dessiné au-dessus de la page (site jamais modifié)  */
+/* -------------------------------------------------------------------------- */
+.qa-glow-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  /* Sous le panneau QuickAnswer (placé après dans le Shadow DOM). */
+  z-index: 0;
+}
+
+.qa-glow {
+  position: fixed;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px solid rgba(99, 102, 241, 0.95);
+  background: rgba(99, 102, 241, 0.05);
+  animation:
+    qa-glow-in 380ms cubic-bezier(0.2, 0.8, 0.2, 1) both,
+    qa-glow-pulse 1.8s ease-in-out 380ms infinite;
+}
+
+.qa-glow--uncertain {
+  border-color: rgba(245, 158, 11, 0.95);
+  background: rgba(245, 158, 11, 0.05);
+  animation:
+    qa-glow-in 380ms cubic-bezier(0.2, 0.8, 0.2, 1) both,
+    qa-glow-pulse-amber 1.8s ease-in-out 380ms infinite;
+}
+
+.qa-glow-shine {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.qa-glow-shine::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -60%;
+  width: 45%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.32), transparent);
+  animation: qa-glow-sweep 2.4s ease-in-out 450ms infinite;
+}
+
+.qa-glow-badge {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: #4f46e5;
+  color: #fff;
+  font: 700 12px/1 ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 3px 10px rgba(79, 70, 229, 0.55);
+}
+
+.qa-glow--uncertain .qa-glow-badge {
+  background: #d97706;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 3px 10px rgba(217, 119, 6, 0.55);
+}
+
+@keyframes qa-glow-in {
+  from {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes qa-glow-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 3px rgba(99, 102, 241, 0.18),
+      0 0 14px 2px rgba(99, 102, 241, 0.45);
+  }
+  50% {
+    box-shadow:
+      0 0 0 6px rgba(99, 102, 241, 0.12),
+      0 0 32px 9px rgba(129, 140, 248, 0.6);
+  }
+}
+
+@keyframes qa-glow-pulse-amber {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 3px rgba(245, 158, 11, 0.18),
+      0 0 14px 2px rgba(245, 158, 11, 0.4);
+  }
+  50% {
+    box-shadow:
+      0 0 0 6px rgba(245, 158, 11, 0.12),
+      0 0 30px 8px rgba(251, 191, 36, 0.55);
+  }
+}
+
+@keyframes qa-glow-sweep {
+  0% {
+    left: -60%;
+  }
+  55%,
+  100% {
+    left: 120%;
+  }
+}
+
+/* Réponse dans le panneau : reflet lumineux à l'apparition. */
+.qa-shine-text {
+  background: linear-gradient(100deg, currentColor 40%, #a5b4fc 50%, currentColor 60%) 0 0 / 250% 100% no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: qa-text-shine 1.6s ease-out 1;
+}
+
+@keyframes qa-text-shine {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+/* Bonne proposition dans le panneau : lueur qui pulse. */
+.qa-choice-glow {
+  animation: qa-choice-glow 1.8s ease-in-out infinite;
+}
+
+@keyframes qa-choice-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.16), 0 0 14px rgba(99, 102, 241, 0.35);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qa-glow,
+  .qa-glow--uncertain,
+  .qa-glow-shine::after,
+  .qa-shine-text,
+  .qa-choice-glow {
+    animation: none !important;
+  }
+  .qa-glow {
+    box-shadow:
+      0 0 0 4px rgba(99, 102, 241, 0.25),
+      0 0 18px 4px rgba(99, 102, 241, 0.45);
+  }
+  .qa-shine-text {
+    -webkit-text-fill-color: currentColor;
+  }
+}
