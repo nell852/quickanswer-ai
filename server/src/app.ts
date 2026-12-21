@@ -13,6 +13,7 @@ import { AiRouter } from './services/ai-router.service';
 import { CacheService } from './services/cache.service';
 import { FeedbackService } from './services/feedback.service';
 import { GeminiService } from './services/gemini.service';
+import { OpenRouterService } from './services/openrouter.service';
 import { GroqService } from './services/groq.service';
 import { type CachedAnswer, QuestionService } from './services/question.service';
 import { type Logger, createLogger } from './utils/logger';
@@ -40,15 +41,20 @@ export interface AppInstance {
 
 /** Instancie les fournisseurs dans l'ordre de priorité configuré. */
 export function createProviders(config: AppConfig): AiProvider[] {
-  return config.providers.order.map((name) =>
-    name === 'groq'
-      ? new GroqService({ apiKey: config.providers.groq.apiKey, model: config.providers.groq.model })
-      : new GeminiService({
+  return config.providers.order.map((name): AiProvider => {
+    switch (name) {
+      case 'groq':
+        return new GroqService({ apiKey: config.providers.groq.apiKey, model: config.providers.groq.model });
+      case 'openrouter':
+        return new OpenRouterService({ apiKey: config.providers.openrouter.apiKey, model: config.providers.openrouter.model });
+      default:
+        return new GeminiService({
           apiKey: config.providers.gemini.apiKey,
           model: config.providers.gemini.model,
           thinkingBudget: config.providers.gemini.thinkingBudget,
-        }),
-  );
+        });
+    }
+  });
 }
 
 export function createApp(deps: AppDeps): AppInstance {

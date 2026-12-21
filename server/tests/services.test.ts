@@ -192,7 +192,7 @@ describe('Configuration', () => {
     const c = loadConfig({});
     expect(c.port).toBe(3000);
     expect(c.host).toBe('127.0.0.1');
-    expect(c.providers.order).toEqual(['gemini', 'groq']);
+    expect(c.providers.order).toEqual(['gemini', 'groq', 'openrouter']);
     expect(c.providers.groq.apiKey).toBeUndefined();
   });
 
@@ -235,5 +235,18 @@ describe('Comparaison de deux avis', () => {
     expect(agree).toMatchObject({ kind: 'agree', value: { status: 'success', confidence: 0.7 } });
     const unknown = op('Réponse introuvable', [], { status: 'unknown', confidence: 0 });
     expect(compareOpinions(unknown, op('B', [1]), true)).toMatchObject({ kind: 'one_known', value: { answer: 'B' } });
+  });
+});
+
+describe('Budget et surcharge', () => {
+  it("une erreur 503 (serveur surchargé) ne consomme pas le budget de la minute", async () => {
+    const gemini = new FakeProvider('gemini')
+      .next({ type: 'error', error: new ProviderError('gemini', 'unavailable', '503', undefined, 503) })
+      .next({ type: 'error', error: new ProviderError('gemini', 'unavailable', '503', undefined, 503) });
+    const router = new AiRouter([gemini], { ...routerOptions, rpm: { gemini: 1 } }, silentLogger);
+    // 1re tentative en 503, nouvelle tentative en 503 : échec, mais budget intact.
+    await expect(router.generate(input, new AbortController().signal)).rejects.toBeTruthy();
+    expect(router.hasBudget('gemini')).toBe(true);
+    await expect(router.generate(input, new AbortController().signal)).resolves.toMatchObject({ provider: 'gemini' });
   });
 });

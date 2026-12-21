@@ -5,13 +5,15 @@ import { ProviderError } from '../src/services/ai/provider';
 import { silentLogger } from '../src/utils/logger';
 import { EXTENSION_ORIGIN, FakeProvider, quotaError, testConfig } from './helpers';
 
-function setup(opts: { groq?: FakeProvider; gemini?: FakeProvider; env?: Record<string, string> } = {}) {
+function setup(
+  opts: { groq?: FakeProvider; gemini?: FakeProvider; openrouter?: FakeProvider; env?: Record<string, string> } = {},
+) {
   const groq = opts.groq ?? new FakeProvider('groq');
   const gemini = opts.gemini ?? new FakeProvider('gemini');
   const instance = createApp({
     config: testConfig(opts.env),
     logger: silentLogger,
-    providers: [groq, gemini],
+    providers: opts.openrouter ? [groq, gemini, opts.openrouter] : [groq, gemini],
     feedbackFile: null,
   });
   return { ...instance, groq, gemini };
@@ -412,5 +414,54 @@ describe('Double avis et arbitrage', () => {
     const res = await request(app).post('/api/v1/answer').send(open).expect(200);
     expect(res.body.answer).toBe('391');
     expect(groq.calls).toHaveLength(1); // pas d'arbitrage
+  });
+});
+
+describe('Vote à trois (Gemini + Groq + OpenRouter)', () => {
+  const mcq = {
+    requestId: 'req_v',
+    question: 'Quel port utilise SSH par défaut ?',
+    choices: ['21', '22', '23', '443'],
+    language: 'fr',
+  };
+  const pick = (choiceIndex: number, confidence = 0.8) => ({
+    answer: mcq.choices[choiceIndex]!,
+    confidence,
+    status: 'success' as const,
+    language: 'fr',
+    choiceIndex,
+  });
+
+  it('majorité de 2 contre 1 : la réponse majoritaire est rendue, sans arbitrage', async () => {
+    const groq = new FakeProvider('groq', pick(2)).always({ type: 'ok', delayMs: 10, output: pick(2) });
+    const gemini = new FakeProvider('gemini', pick(1)).always({ type: 'ok', delayMs: 20, output: pick(1) });
+    const openrouter = new FakeProvider('openrouter', pick(1)).always({ type: 'ok', delayMs: 30, output: pick(1) });
+    const { app } = setup({ groq, gemini, openrouter });
+    const res = await request(app).post('/api/v1/answer').send(mcq).expect(200);
+    expect(res.body).toMatchObject({ answer: '22', choiceIndices: [1], status: 'success' });
+    expect(groq.calls).toHaveLength(1); // aucun appel d'arbitrage
+    expect(groq.calls.every((c) => !c.review)).toBe(true);
+  });
+
+  it("deux avis d'accord : on n'attend pas le troisième (plus lent), qui est annulé", async () => {
+    const groq = new FakeProvider('groq', pick(1)).always({ type: 'ok', delayMs: 10, output: pick(1) });
+    const gemini = new FakeProvider('gemini', pick(1)).always({ type: 'ok', delayMs: 20, output: pick(1) });
+    const openrouter = new FakeProvider('openrouter').always({ type: 'hang' });
+    const { app } = setup({ groq, gemini, openrouter });
+    const t0 = Date.now();
+    const res = await request(app).post('/api/v1/answer').send(mcq).expect(200);
+    expect(Date.now() - t0).toBeLessThan(300);
+    expect(res.body.answer).toBe('22');
+    expect(openrouter.signals[0]?.aborted).toBe(true);
+  });
+
+  it('trois avis différents : arbitrage avec les trois propositions', async () => {
+    const groq = new FakeProvider('groq', pick(0)).next({ type: 'ok', output: pick(0) }).next({ type: 'ok', output: pick(1, 0.9) });
+    const gemini = new FakeProvider('gemini', pick(1));
+    const openrouter = new FakeProvider('openrouter', pick(2));
+    const { app } = setup({ groq, gemini, openrouter });
+    const res = await request(app).post('/api/v1/answer').send(mcq).expect(200);
+    expect(res.body).toMatchObject({ answer: '22', status: 'success' });
+    expect(groq.calls[1]?.review).toHaveLength(3);
   });
 });

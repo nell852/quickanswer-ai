@@ -5,6 +5,7 @@ import { ProviderError, parseRetryAfterMs } from '../src/services/ai/provider';
 import { SYSTEM_INSTRUCTION, buildUserPrompt, parseModelOutput } from '../src/services/ai/prompt';
 import { GeminiService } from '../src/services/gemini.service';
 import { GroqService } from '../src/services/groq.service';
+import { OpenRouterService, isVisionModel } from '../src/services/openrouter.service';
 
 const input = {
   requestId: 'req_42',
@@ -181,5 +182,64 @@ describe('Analyse de la sortie du modèle', () => {
     expect(parseRetryAfterMs('Please try again in 520ms')).toBe(520);
     expect(parseRetryAfterMs('Please retry in 4.2s.')).toBe(4200);
     expect(parseRetryAfterMs('rien')).toBeUndefined();
+  });
+});
+
+describe('OpenRouterService (fetch simulé)', () => {
+  const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const ok = (content: string) => reply({ choices: [{ message: { content } }] });
+
+  it('appelle OpenRouter avec la clé, le JSON imposé et un raisonnement court', async () => {
+    const fetchImpl = vi.fn(async () => ok(goodJson));
+    const service = new OpenRouterService({ apiKey: 'sk-or-test', model: 'z-ai/glm-5.3:free', fetchImpl });
+    const out = await service.generate(input, new AbortController().signal);
+    expect(out).toMatchObject({ answer: 'Pacifique', model: 'z-ai/glm-5.3:free' });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer sk-or-test');
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({ model: 'z-ai/glm-5.3:free', response_format: { type: 'json_object' }, reasoning: { effort: 'low' } });
+  });
+
+  it('arbitrage : raisonnement approfondi', async () => {
+    const fetchImpl = vi.fn(async () => ok(goodJson));
+    const service = new OpenRouterService({ apiKey: 'k', model: 'm', fetchImpl });
+    await service.generate({ ...input, review: [{ answer: 'A', choiceIndices: [] }] }, new AbortController().signal);
+    const body = JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+    expect(body.reasoning.effort).toBe('medium');
+    expect(body.messages[1].content).toContain('avisDivergents');
+  });
+
+  it('quota (429) sur un modèle : passe au modèle suivant', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(reply({ error: { code: 429, message: 'rate limited' } }, 429, { 'retry-after': '30' }))
+      .mockResolvedValueOnce(ok(goodJson));
+    const service = new OpenRouterService({ apiKey: 'k', model: 'a:free,b:free', fetchImpl, now: () => 1_000 });
+    const out = await service.generate(input, new AbortController().signal);
+    expect(out.model).toBe('b:free');
+    expect(service.model).toBe('b:free');
+  });
+
+  it("erreur du modèle renvoyée avec un statut 200 : traitée comme une panne", async () => {
+    const fetchImpl = vi.fn(async () => reply({ error: { code: 502, message: 'upstream error' } }));
+    const service = new OpenRouterService({ apiKey: 'k', model: 'm', fetchImpl });
+    await expect(service.generate(input, new AbortController().signal)).rejects.toMatchObject({ kind: 'unavailable', httpStatus: 502 });
+  });
+
+  it('sans clé : non configuré ; modèles de vision reconnus', () => {
+    expect(new OpenRouterService({ model: 'm' }).isConfigured()).toBe(false);
+    expect(isVisionModel('nvidia/nemotron-3.5-super-vl:free')).toBe(true);
+    expect(isVisionModel('z-ai/glm-5.3:free')).toBe(false);
+  });
+
+  it('modèle de vision : les images sont transmises', async () => {
+    const fetchImpl = vi.fn(async () => ok(goodJson));
+    const service = new OpenRouterService({ apiKey: 'k', model: 'nvidia/nemotron-3.5-super-vl:free', fetchImpl });
+    expect(service.supportsImages).toBe(true);
+    await service.generate({ ...input, images: [{ mime: 'image/png', data: 'AAAA' }] }, new AbortController().signal);
+    const body = JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+    expect(body.messages[1].content[1]).toEqual({ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } });
   });
 });

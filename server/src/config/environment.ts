@@ -27,11 +27,15 @@ const EnvSchema = z.object({
   HOST: z.string().default('127.0.0.1'),
 
   AI_PROVIDERS: csv
-    .pipe(z.array(z.enum(['groq', 'gemini'])).min(1))
-    .default(['gemini', 'groq']),
+    .pipe(z.array(z.enum(['groq', 'gemini', 'openrouter'])).min(1))
+    .default(['gemini', 'groq', 'openrouter']),
 
   GROQ_API_KEY: optionalSecret,
   GROQ_MODEL: z.string().min(1).default('openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b'),
+
+  OPENROUTER_API_KEY: optionalSecret,
+  /** Modèles OpenRouter (rotation sur quota), ex. « z-ai/glm-5.3:free ». */
+  OPENROUTER_MODEL: z.string().min(1).default('z-ai/glm-5.3:free,nvidia/nemotron-3-ultra-550b-a55b:free'),
 
   GEMINI_API_KEY: optionalSecret,
   GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash-lite'),
@@ -44,6 +48,7 @@ const EnvSchema = z.object({
   /** Requêtes max par minute envoyées à chaque fournisseur (0 = illimité) : évite les 429. */
   AI_RPM_GEMINI: z.coerce.number().int().min(0).max(10000).default(12),
   AI_RPM_GROQ: z.coerce.number().int().min(0).max(10000).default(12),
+  AI_RPM_OPENROUTER: z.coerce.number().int().min(0).max(10000).default(15),
   /** Double avis : deux IA répondent en parallèle, un arbitre tranche si elles divergent. */
   AI_CONSENSUS: booleanFromString.default(true),
   /** Délai (depuis le début de la question) pendant lequel on attend le second avis. */
@@ -70,6 +75,7 @@ export interface AppConfig {
   providers: {
     order: ProviderName[];
     groq: { apiKey?: string; model: string };
+    openrouter: { apiKey?: string; model: string };
     gemini: { apiKey?: string; model: string; thinkingBudget: number };
   };
   ai: {
@@ -126,6 +132,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       // Dédoublonne en conservant l'ordre.
       order: [...new Set(e.AI_PROVIDERS)],
       groq: { apiKey: e.GROQ_API_KEY, model: e.GROQ_MODEL },
+      openrouter: { apiKey: e.OPENROUTER_API_KEY, model: e.OPENROUTER_MODEL },
       gemini: {
         apiKey: e.GEMINI_API_KEY,
         model: e.GEMINI_MODEL,
@@ -137,7 +144,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       attemptTimeoutMs: Math.min(e.AI_ATTEMPT_TIMEOUT_MS, e.AI_TIMEOUT_MS),
       quotaCooldownMs: e.AI_QUOTA_COOLDOWN_MS,
       hedgeDelayMs: e.AI_HEDGE_MS,
-      rpm: { gemini: e.AI_RPM_GEMINI, groq: e.AI_RPM_GROQ },
+      rpm: { gemini: e.AI_RPM_GEMINI, groq: e.AI_RPM_GROQ, openrouter: e.AI_RPM_OPENROUTER },
       consensus: e.AI_CONSENSUS,
       consensusWaitMs: e.AI_CONSENSUS_WAIT_MS,
     },

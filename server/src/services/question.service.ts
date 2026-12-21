@@ -3,7 +3,7 @@ import type { ModelOutput, ValidatedAnswerRequest } from '../validators/answer.s
 import { Errors } from '../utils/app-error';
 import type { Logger } from '../utils/logger';
 import { canonicalize, questionCacheKey } from '../utils/text';
-import type { AiRouter } from './ai-router.service';
+import type { AiRouter, RoutedOutput } from './ai-router.service';
 import type { PromptInput } from './ai/provider';
 import type { CacheService } from './cache.service';
 
@@ -117,38 +117,48 @@ export class QuestionService {
    */
   private async consensus(input: PromptInput, signal: AbortSignal): Promise<CachedAnswer> {
     const started = performance.now();
+    const isMcq = input.choices.length > 0;
     const opts = { multiple: input.multiple, language: input.language };
-    const opinions = (await this.router.generatePair(input, signal)).map((r) =>
-      postProcess(r.output, input.choices, r.provider, r.model, opts),
-    );
-    const [a, b] = opinions;
-    if (!b) {
-      this.logger.info('answer.consensus', { requestId: input.requestId, outcome: 'single', provider: a!.provider });
-      return a!;
+    const toOpinion = (r: RoutedOutput) => postProcess(r.output, input.choices, r.provider, r.model, opts);
+    const opinions = (
+      await this.router.generatePanel(input, signal, {
+        // Deux avis déjà d'accord : la majorité est acquise, inutile d'attendre le troisième.
+        decisive: (answers) => tally(answers.map(toOpinion), isMcq).kind === 'agree',
+      })
+    ).map(toOpinion);
+    if (opinions.length === 1) {
+      this.logger.info('answer.consensus', { requestId: input.requestId, outcome: 'single', provider: opinions[0]!.provider });
+      return opinions[0]!;
     }
-    const verdict = compareOpinions(a!, b, input.choices.length > 0);
+    const verdict = tally(opinions, isMcq);
     if (verdict.kind !== 'conflict') {
-      this.logger.info('answer.consensus', { requestId: input.requestId, outcome: verdict.kind });
+      this.logger.info('answer.consensus', {
+        requestId: input.requestId,
+        outcome: verdict.kind,
+        voters: opinions.map((o) => o.provider).join(','),
+        ...(verdict.kind === 'agree' && verdict.dissent ? { dissent: verdict.dissent } : {}),
+      });
       return verdict.value;
     }
+    const contenders = verdict.contenders;
 
     // Avis divergents : arbitrage avec réflexion approfondie.
     const left = (this.options.timeoutMs ?? 10_000) - (performance.now() - started);
     // À défaut d'arbitrage : l'avis le plus sûr, mais signalé comme incertain.
-    const fallback: CachedAnswer = { ...bestOf(a!, b), status: 'uncertain' };
+    const fallback: CachedAnswer = { ...contenders.reduce(bestOf), status: 'uncertain' };
     if (left < MIN_ARBITRATION_MS) {
       this.logger.warn('answer.consensus', { requestId: input.requestId, outcome: 'conflict_no_time' });
       return fallback;
     }
     try {
-      const review = [a!, b].map((o) => ({ answer: o.answer, choiceIndices: o.choiceIndices }));
+      const review = contenders.map((o) => ({ answer: o.answer, choiceIndices: o.choiceIndices }));
       const arbiter = await this.router.generate({ ...input, review }, signal, {
         prefer: ARBITER,
         noHedge: true,
         budgetMs: Math.min(left, MAX_ARBITRATION_MS),
       });
       const value = postProcess(arbiter.output, input.choices, arbiter.provider, arbiter.model, opts);
-      const sides = [a!, b].filter((o) => sameAnswer(o, value, input.choices.length > 0));
+      const sides = contenders.filter((o) => sameAnswer(o, value, isMcq));
       this.logger.info('answer.consensus', {
         requestId: input.requestId,
         outcome: 'arbitrated',
@@ -235,7 +245,10 @@ export function postProcess(
   };
 }
 
-type Verdict = { kind: 'agree' | 'one_known'; value: CachedAnswer } | { kind: 'conflict' };
+type Verdict =
+  | { kind: 'agree'; value: CachedAnswer; dissent?: string }
+  | { kind: 'one_known'; value: CachedAnswer }
+  | { kind: 'conflict'; contenders: CachedAnswer[] };
 
 /** Deux avis donnent-ils la même réponse ? */
 export function sameAnswer(a: CachedAnswer, b: CachedAnswer, isMcq: boolean): boolean {
@@ -257,18 +270,42 @@ export function sameAnswer(a: CachedAnswer, b: CachedAnswer, isMcq: boolean): bo
 
 /** Compare deux avis : accord, un seul avis exploitable, ou conflit à arbitrer. */
 export function compareOpinions(a: CachedAnswer, b: CachedAnswer, isMcq: boolean): Verdict {
-  const known = (o: CachedAnswer) => o.status !== 'unknown' && !!o.answer && (!isMcq || o.choiceIndices.length > 0);
-  if (!known(a) && !known(b)) return { kind: 'one_known', value: a };
-  if (!known(a)) return { kind: 'one_known', value: b };
-  if (!known(b)) return { kind: 'one_known', value: a };
-  if (!sameAnswer(a, b, isMcq)) return { kind: 'conflict' };
-  // Deux modèles indépendants d'accord : la confiance est renforcée.
-  const best = bestOf(a, b);
-  const confidence = Math.min(1, Math.max(a.confidence, b.confidence) + 0.1);
-  const bothDoubt = a.status !== 'success' && b.status !== 'success';
+  return tally([a, b], isMcq);
+}
+
+/**
+ * Dépouille un vote : la réponse donnée par au moins deux modèles l'emporte
+ * (majorité) ; un seul avis exploitable = cet avis ; tous différents = conflit.
+ */
+export function tally(opinions: CachedAnswer[], isMcq: boolean): Verdict {
+  const known = opinions.filter((o) => o.status !== 'unknown' && !!o.answer && (!isMcq || o.choiceIndices.length > 0));
+  if (known.length === 0) return { kind: 'one_known', value: opinions[0]! };
+  if (known.length === 1) return { kind: 'one_known', value: known[0]! };
+  // Regroupe les avis identiques.
+  const groups: CachedAnswer[][] = [];
+  for (const o of known) {
+    const group = groups.find((g) => sameAnswer(g[0]!, o, isMcq));
+    if (group) group.push(o);
+    else groups.push([o]);
+  }
+  groups.sort((x, y) => y.length - x.length);
+  const top = groups[0]!;
+  if (top.length < 2 || groups[1]?.length === top.length) {
+    return { kind: 'conflict', contenders: groups.map((g) => g.reduce(bestOf)) };
+  }
+  // Plusieurs modèles indépendants d'accord : la confiance est renforcée.
+  const best = top.reduce(bestOf);
+  const dissenters = groups.slice(1).flat();
+  const bonus = dissenters.length === 0 ? 0.1 * (top.length - 1) : 0.05;
+  const confidence = Math.min(1, Math.max(...top.map((o) => o.confidence)) + bonus);
+  const allDoubt = top.every((o) => o.status !== 'success');
   const status: CachedAnswer['status'] =
-    best.status === 'ambiguous' && bothDoubt ? 'ambiguous' : confidence >= UNCERTAIN_THRESHOLD ? 'success' : 'uncertain';
-  return { kind: 'agree', value: { ...best, confidence: round2(confidence), status } };
+    best.status === 'ambiguous' && allDoubt ? 'ambiguous' : confidence >= UNCERTAIN_THRESHOLD ? 'success' : 'uncertain';
+  return {
+    kind: 'agree',
+    value: { ...best, confidence: round2(confidence), status },
+    ...(dissenters.length ? { dissent: dissenters.map((o) => o.provider).join(',') } : {}),
+  };
 }
 
 /** L'avis le plus sûr de lui. */
