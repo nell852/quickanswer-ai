@@ -80,7 +80,7 @@ const MessageSchema = z.discriminatedUnion('type', [
       requestId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
       questionHash: z.string().regex(/^[A-Za-z0-9]{6,128}$/),
       answer: z.string().min(1).max(500),
-      provider: z.enum(['groq', 'gemini', 'openrouter', 'xai']).optional(),
+      provider: z.enum(['groq', 'gemini', 'openrouter', 'xai', 'anthropic']).optional(),
       reason: z.enum(['incorrect', 'incomplete', 'other']),
       comment: z.string().max(500).optional(),
     }),

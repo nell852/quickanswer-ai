@@ -5,6 +5,7 @@ import { ProviderError, parseRetryAfterMs } from '../src/services/ai/provider';
 import { SYSTEM_INSTRUCTION, buildUserPrompt, parseModelOutput } from '../src/services/ai/prompt';
 import { GeminiService } from '../src/services/gemini.service';
 import { GroqService } from '../src/services/groq.service';
+import { AnthropicService } from '../src/services/anthropic.service';
 import { OpenRouterService, XaiService, isVisionModel } from '../src/services/openrouter.service';
 
 const input = {
@@ -276,5 +277,48 @@ describe('XaiService (Grok en direct, fetch simulé)', () => {
     const service = new XaiService({ apiKey: 'k', model: 'grok-4.20', fetchImpl });
     await expect(service.generate(input, new AbortController().signal)).rejects.toMatchObject({ provider: 'xai', kind: 'quota' });
     expect(new XaiService({ model: 'grok-4.20' }).isConfigured()).toBe(false);
+  });
+});
+
+describe('AnthropicService (Claude, fetch simulé)', () => {
+  const claudeReply = (text: string, status = 200, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify(status === 200 ? { content: [{ type: 'text', text }], stop_reason: 'end_turn' } : { error: { message: text } }), {
+      status,
+      headers: { 'content-type': 'application/json', ...headers },
+    });
+
+  it("appelle l'API Messages avec la clé, la version et les consignes", async () => {
+    const fetchImpl = vi.fn(async () => claudeReply(goodJson));
+    const service = new AnthropicService({ apiKey: 'sk-ant-test', model: 'claude-sonnet-5-5', fetchImpl });
+    expect(service.isConfigured()).toBe(true);
+    const out = await service.generate(input, new AbortController().signal);
+    expect(out.answer).toBe('Pacifique');
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://api.anthropic.com/v1/messages');
+    const headers = init.headers as Record<string, string>;
+    expect(headers['x-api-key']).toBe('sk-ant-test');
+    expect(headers['anthropic-version']).toBe('2023-06-01');
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({ model: 'claude-sonnet-5-5', system: SYSTEM_INSTRUCTION });
+    expect(body.messages[0].content.at(-1)).toEqual({ type: 'text', text: buildUserPrompt(input) });
+  });
+
+  it('transmet les images (Claude lit les images)', async () => {
+    const fetchImpl = vi.fn(async () => claudeReply(goodJson));
+    const service = new AnthropicService({ apiKey: 'k', model: 'm', fetchImpl });
+    expect(service.supportsImages).toBe(true);
+    await service.generate({ ...input, images: [{ mime: 'image/png', data: 'AAAA' }] }, new AbortController().signal);
+    const body = JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+    expect(body.messages[0].content[0]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } });
+  });
+
+  it('erreurs : quota (429 + retry-after), surcharge (529), clé refusée (401), réponse non JSON', async () => {
+    const run = (res: Response) =>
+      new AnthropicService({ apiKey: 'k', model: 'm', fetchImpl: async () => res }).generate(input, new AbortController().signal);
+    await expect(run(claudeReply('rate limit', 429, { 'retry-after': '12' }))).rejects.toMatchObject({ kind: 'quota', retryAfterMs: 12_000 });
+    await expect(run(claudeReply('overloaded', 529))).rejects.toMatchObject({ kind: 'unavailable', httpStatus: 529 });
+    await expect(run(claudeReply('invalid x-api-key', 401))).rejects.toMatchObject({ kind: 'auth' });
+    await expect(run(claudeReply('Bonjour !'))).rejects.toMatchObject({ kind: 'invalid_response' });
+    expect(new AnthropicService({ model: 'm' }).isConfigured()).toBe(false);
   });
 });

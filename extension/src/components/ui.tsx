@@ -203,7 +203,7 @@ export function formatRelative(at: number, now = Date.now()): string {
   return new Date(at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 }
 
-export const PROVIDER_LABEL: Record<string, string> = { groq: 'Groq', gemini: 'Gemini', openrouter: 'OpenRouter', xai: 'Grok' };
+export const PROVIDER_LABEL: Record<string, string> = { groq: 'Groq', gemini: 'Gemini', openrouter: 'OpenRouter', xai: 'Grok', anthropic: 'Claude' };
 
 export const LANGUAGE_LABEL: Record<string, string> = {
   auto: 'Automatique',

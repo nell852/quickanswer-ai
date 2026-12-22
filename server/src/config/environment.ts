@@ -27,11 +27,15 @@ const EnvSchema = z.object({
   HOST: z.string().default('127.0.0.1'),
 
   AI_PROVIDERS: csv
-    .pipe(z.array(z.enum(['groq', 'gemini', 'openrouter', 'xai'])).min(1))
+    .pipe(z.array(z.enum(['groq', 'gemini', 'openrouter', 'xai', 'anthropic'])).min(1))
     .default(['xai', 'gemini', 'groq', 'openrouter']),
 
   GROQ_API_KEY: optionalSecret,
   GROQ_MODEL: z.string().min(1).default('openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b'),
+
+  ANTHROPIC_API_KEY: optionalSecret,
+  /** Modèle Claude (Anthropic). */
+  ANTHROPIC_MODEL: z.string().min(1).default('claude-opus-5-6'),
 
   XAI_API_KEY: optionalSecret,
   /** Modèle Grok chez xAI (une variante « non-reasoning » répond le plus vite). */
@@ -56,6 +60,13 @@ const EnvSchema = z.object({
   AI_RPM_GROQ: z.coerce.number().int().min(0).max(10000).default(12),
   AI_RPM_OPENROUTER: z.coerce.number().int().min(0).max(10000).default(15),
   AI_RPM_XAI: z.coerce.number().int().min(0).max(10000).default(60),
+  AI_RPM_ANTHROPIC: z.coerce.number().int().min(0).max(10000).default(50),
+  /**
+   * Ordre strict : le premier fournisseur d'AI_PROVIDERS répond toujours en
+   * premier (pas de réordonnancement selon la vitesse). Les suivants ne servent
+   * qu'en secours s'il échoue.
+   */
+  AI_STRICT_ORDER: booleanFromString.default(false),
   /** Double avis : deux IA répondent en parallèle, un arbitre tranche si elles divergent. */
   AI_CONSENSUS: booleanFromString.default(true),
   /** Délai (depuis le début de la question) pendant lequel on attend le second avis. */
@@ -82,6 +93,7 @@ export interface AppConfig {
   providers: {
     order: ProviderName[];
     groq: { apiKey?: string; model: string };
+    anthropic: { apiKey?: string; model: string };
     xai: { apiKey?: string; model: string };
     openrouter: { apiKey?: string; model: string; reasoning: 'off' | 'minimal' | 'low' | 'medium' | 'high' };
     gemini: { apiKey?: string; model: string; thinkingBudget: number };
@@ -94,6 +106,8 @@ export interface AppConfig {
     rpm: Partial<Record<ProviderName, number>>;
     /** Double avis + arbitrage (désactivé si absent). */
     consensus?: boolean;
+    /** Pas de réordonnancement selon la vitesse. */
+    strictOrder?: boolean;
     consensusWaitMs?: number;
   };
   security: {
@@ -140,6 +154,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       // Dédoublonne en conservant l'ordre.
       order: [...new Set(e.AI_PROVIDERS)],
       groq: { apiKey: e.GROQ_API_KEY, model: e.GROQ_MODEL },
+      anthropic: { apiKey: e.ANTHROPIC_API_KEY, model: e.ANTHROPIC_MODEL },
       xai: { apiKey: e.XAI_API_KEY, model: e.XAI_MODEL },
       openrouter: { apiKey: e.OPENROUTER_API_KEY, model: e.OPENROUTER_MODEL, reasoning: e.OPENROUTER_REASONING },
       gemini: {
@@ -153,7 +168,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       attemptTimeoutMs: Math.min(e.AI_ATTEMPT_TIMEOUT_MS, e.AI_TIMEOUT_MS),
       quotaCooldownMs: e.AI_QUOTA_COOLDOWN_MS,
       hedgeDelayMs: e.AI_HEDGE_MS,
-      rpm: { gemini: e.AI_RPM_GEMINI, groq: e.AI_RPM_GROQ, openrouter: e.AI_RPM_OPENROUTER, xai: e.AI_RPM_XAI },
+      rpm: { gemini: e.AI_RPM_GEMINI, groq: e.AI_RPM_GROQ, openrouter: e.AI_RPM_OPENROUTER, xai: e.AI_RPM_XAI, anthropic: e.AI_RPM_ANTHROPIC },
+      strictOrder: e.AI_STRICT_ORDER,
       consensus: e.AI_CONSENSUS,
       consensusWaitMs: e.AI_CONSENSUS_WAIT_MS,
     },

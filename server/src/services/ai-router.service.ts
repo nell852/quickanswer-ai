@@ -28,6 +28,8 @@ export interface AiRouterOptions {
    * question) pendant lequel on attend l'avis du second fournisseur.
    */
   consensusWaitMs?: number;
+  /** Ordre strict : le premier fournisseur n'est jamais devancé pour cause de lenteur. */
+  strictOrder?: boolean;
 }
 
 export interface GenerateOptions {
@@ -321,7 +323,7 @@ export class AiRouter {
       // Seul le modèle multimodal voit l'image : en cas de lenteur ou de 503
       // passagère, il est relancé en parallèle plutôt que de répondre à l'aveugle.
       if (queue[0]?.supportsImages) queue.splice(1, 0, queue[0]);
-    } else if (queue.length >= 2 && preferred === -1) {
+    } else if (queue.length >= 2 && preferred === -1 && !this.options.strictOrder) {
       // Le prioritaire est lent en ce moment (surcharge) : le plus rapide passe
       // devant, l'autre reste en secours parallèle. Objectif : réponse < 2 s.
       const first = this.recentLatency(queue[0]!.name);
@@ -338,7 +340,17 @@ export class AiRouter {
     const remaining = () => budgetMs - (this.now() - startedAt);
 
     try {
-      return await this.runQueue(queue, input, signal, overall, deadline.signal, remaining, opts.noHedge ? 0 : undefined);
+      // Ordre strict : aucune requête de secours parallèle ne peut devancer le
+      // premier fournisseur ; les suivants ne servent qu'en cas d'échec.
+      return await this.runQueue(
+        queue,
+        input,
+        signal,
+        overall,
+        deadline.signal,
+        remaining,
+        opts.noHedge || this.options.strictOrder ? 0 : undefined,
+      );
     } finally {
       deadline.clear();
     }

@@ -288,3 +288,25 @@ describe('Cohérence texte / index', () => {
     expect(reworded.choiceIndices).toEqual([2]);
   });
 });
+
+describe('Ordre strict (un seul fournisseur décide)', () => {
+  it('le premier fournisseur répond même s\'il est plus lent : pas de secours parallèle ni de réordonnancement', async () => {
+    const anthropic = new FakeProvider('anthropic').always({
+      type: 'ok',
+      delayMs: 150,
+      output: { answer: 'Léonard de Vinci', confidence: 0.95, status: 'success', language: 'fr', choiceIndex: null },
+    });
+    const xai = new FakeProvider('xai');
+    const router = new AiRouter([anthropic, xai], { ...routerOptions, hedgeDelayMs: 20, strictOrder: true }, silentLogger);
+    const signal = new AbortController().signal;
+    for (let i = 0; i < 3; i++) expect((await router.generate(input, signal)).provider).toBe('anthropic');
+    expect(xai.calls).toHaveLength(0);
+  });
+
+  it('le suivant ne sert que si le premier échoue', async () => {
+    const anthropic = new FakeProvider('anthropic').next({ type: 'error', error: new ProviderError('anthropic', 'quota', 'quota', 30_000, 429) });
+    const xai = new FakeProvider('xai');
+    const router = new AiRouter([anthropic, xai], { ...routerOptions, hedgeDelayMs: 20, strictOrder: true }, silentLogger);
+    expect((await router.generate(input, new AbortController().signal)).provider).toBe('xai');
+  });
+});
