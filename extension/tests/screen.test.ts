@@ -197,20 +197,33 @@ describe('Session de surveillance de l’écran', () => {
     expect(result).toMatchObject({ type: 'result', result: { answer: 'B' } });
   });
 
-  it('chaque nouvelle question est envoyée ; la même question relue ne remplace pas l’affichage', async () => {
+  it('même question relue avec une lettre différente : dédupliquée (anti-doublon par texte)', async () => {
     const h = harness([
       screenResult(),
       screenResult({ question: 'Combien font 7 × 8 − 6 ?', choices: ['48', '50'], answer: 'B', answerText: '50' }),
-      screenResult({ question: 'Combien font 7 × 8 − 6 ?', choices: ['50', '48'] }),
+      // Relecture de la MÊME question : propositions dans un autre ordre, donc autre
+      // lettre (A au lieu de B). Le texte identique doit suffire à la dédupliquer.
+      screenResult({ question: 'Combien font 7 × 8 − 6 ?', choices: ['50', '48'], answer: 'A', answerText: '50' }),
     ]);
     await h.run(4);
     h.show(quizScreen(2));
     await h.run(4);
-    h.show(quizScreen(5)); // réponse dévoilée par l'application : même question relue
+    h.show(quizScreen(5)); // l'écran a changé (surbrillance…) mais la question est la même
     await h.run(4);
     expect(h.send).toHaveBeenCalledTimes(3);
     expect(h.events.filter((e) => e.type === 'result')).toHaveLength(2);
     expect(h.events.filter((e) => e.type === 'same')).toHaveLength(1);
+  });
+
+  it('la même question revue bien plus tard est de nouveau répondue (fenêtre glissante)', async () => {
+    const h = harness([screenResult(), screenResult()]);
+    await h.run(4); // 1re réponse
+    await h.run(64); // ~16 s d'écran immobile : la fenêtre anti-doublon (15 s) expire
+    h.show(quizScreen(2)); // l'écran change puis se stabilise sur la même question
+    await h.run(4);
+    expect(h.send).toHaveBeenCalledTimes(2);
+    expect(h.events.filter((e) => e.type === 'result')).toHaveLength(2);
+    expect(h.events.filter((e) => e.type === 'same')).toHaveLength(0);
   });
 
   it('un nouvel écran annule l’analyse en cours (question obsolète)', async () => {

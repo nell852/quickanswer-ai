@@ -55,6 +55,12 @@ export type SendScreen = (image: EncodedImage, signal: AbortSignal) => Promise<S
 const BLACK_NOTICE_MS = 1200;
 /** Nouvelles lectures d'un écran jugé illisible (texte en cours d'animation…). */
 const MAX_UNREADABLE_RETRIES = 1;
+/**
+ * Même question (même texte) relue dans ce délai : réponse déjà affichée, on ne
+ * la renvoie pas. Fenêtre glissante : tant que la question reste à l'écran, elle
+ * reste considérée comme déjà vue.
+ */
+const REPEAT_WINDOW_MS = 15_000;
 
 /**
  * Surveillance de l'écran projeté : échantillonne le flux, détecte les
@@ -67,7 +73,8 @@ export class ScreenSession {
   private inflight: AbortController | null = null;
   private state: WatchState | null = null;
   private blackSince: number | null = null;
-  private lastKey: string | null = null;
+  /** Questions récemment répondues (clé = texte normalisé) → horodatage, pour l'anti-doublon. */
+  private readonly recentAnswers = new Map<string, number>();
   private unreadableStreak = 0;
   private sampling = false;
 
@@ -97,6 +104,7 @@ export class ScreenSession {
     this.inflight?.abort();
     this.inflight = null;
     this.detector.reset();
+    this.recentAnswers.clear();
     this.state = null;
   }
 
@@ -177,12 +185,19 @@ export class ScreenSession {
       this.unreadableStreak = 0;
     }
     if (result.status === 'answered') {
-      const key = canonicalQuestion(result.question, result.choices);
-      if (key === this.lastKey) {
+      // Déduplication par TEXTE de question uniquement : l'ordre des propositions
+      // (donc la lettre A/B/C/D) peut varier d'une lecture à l'autre, on ne s'y fie pas.
+      const key = canonicalQuestion(result.question);
+      const now = this.now();
+      for (const [k, t] of this.recentAnswers) {
+        if (now - t > REPEAT_WINDOW_MS) this.recentAnswers.delete(k);
+      }
+      const alreadySeen = this.recentAnswers.has(key);
+      this.recentAnswers.set(key, now); // fenêtre glissante : rafraîchie à chaque vue
+      if (alreadySeen) {
         this.emit({ type: 'same' });
         return;
       }
-      this.lastKey = key;
     }
     this.emit({
       type: 'result',
