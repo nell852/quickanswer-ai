@@ -7,7 +7,7 @@ import {
   kindFromStatus,
   parseRetryAfterMs,
 } from './ai/provider';
-import { SYSTEM_INSTRUCTION, buildUserPrompt, parseModelOutput } from './ai/prompt';
+import { buildUserPrompt, parseProviderOutput, systemFor } from './ai/prompt';
 
 const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 const XAI_ENDPOINT = 'https://api.x.ai/v1/chat/completions';
@@ -147,7 +147,7 @@ export class OpenRouterService implements AiProvider {
     const body = {
       model,
       messages: [
-        { role: 'system', content: SYSTEM_INSTRUCTION },
+        { role: 'system', content: systemFor(input) },
         {
           role: 'user',
           content: images.length
@@ -203,7 +203,7 @@ export class OpenRouterService implements AiProvider {
     }
 
     const text = payload?.choices?.[0]?.message?.content;
-    const output = parseModelOutput(typeof text === 'string' ? text : undefined, input.choices.length);
+    const output = parseProviderOutput(typeof text === 'string' ? text : undefined, input);
     if (!output) {
       throw new ProviderError(this.name, 'invalid_response', `Réponse ${this.flavor.label} non conforme au schéma JSON.`);
     }

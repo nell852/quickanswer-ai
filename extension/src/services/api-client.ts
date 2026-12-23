@@ -6,6 +6,8 @@ import type {
   BackendStatus,
   ClientErrorCode,
   FeedbackRequest,
+  ScreenRequest,
+  ScreenResult,
 } from '@quickanswer/shared';
 
 /**
@@ -37,6 +39,26 @@ const AnswerResultSchema = z.object({
   model: z.string().max(120),
   cached: z.boolean(),
   latencyMs: z.number().min(0),
+});
+
+const ProviderSchema = z.enum(['groq', 'gemini', 'openrouter', 'xai', 'anthropic']);
+
+const ScreenResultSchema = z.object({
+  requestId: z.string(),
+  status: z.enum(['answered', 'no_question', 'unreadable']),
+  question: z.string().max(2000),
+  choices: z.array(z.string().max(600)).max(10),
+  options: z.record(z.string().regex(/^[A-J]$/), z.string().max(600)),
+  answer: z.string().max(40),
+  answerText: z.string().max(1000),
+  choiceIndices: z.array(z.number().int().min(0)).max(10),
+  explanation: z.string().max(600),
+  confidence: z.number().min(0).max(1),
+  answerStatus: z.enum(['success', 'uncertain', 'ambiguous', 'unknown']),
+  provider: ProviderSchema,
+  model: z.string().max(120),
+  cached: z.boolean(),
+  processingTimeMs: z.number().min(0),
 });
 
 const HealthSchema = z.object({
@@ -164,6 +186,25 @@ export async function requestAnswer(
   }
   const data = parsed.data;
   return { ...data, choiceIndices: data.choiceIndices ?? (data.choiceIndex !== null ? [data.choiceIndex] : []) };
+}
+
+/** Mode « écran projeté » : envoie une capture, reçoit la question lue et la réponse. */
+export async function requestScreen(
+  baseUrl: string,
+  body: ScreenRequest,
+  options: RequestOptions,
+): Promise<ScreenResult> {
+  const json = await requestJson(
+    endpoint(baseUrl, 'api/v1/screen'),
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+    { retries: 1, ...options },
+  );
+  const parsed = ScreenResultSchema.safeParse(json);
+  if (!parsed.success) throw new ApiClientError('INVALID_RESPONSE', 'Réponse du serveur non conforme.');
+  if (parsed.data.requestId !== body.requestId) {
+    throw new ApiClientError('INVALID_RESPONSE', 'Réponse ne correspondant pas à la requête.');
+  }
+  return parsed.data;
 }
 
 export async function checkHealth(

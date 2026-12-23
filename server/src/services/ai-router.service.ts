@@ -304,6 +304,7 @@ export class AiRouter {
           provider: provider.name,
           kind: error.kind,
           httpStatus: error.httpStatus,
+          ...(error.kind === 'bad_request' ? { detail: error.message } : {}),
           latencyMs: this.now() - start,
         });
       }
@@ -458,6 +459,7 @@ export class AiRouter {
                 provider: provider.name,
                 kind: error.kind,
                 httpStatus: error.httpStatus,
+                ...(error.kind === 'bad_request' ? { detail: error.message } : {}),
                 latencyMs: this.now() - attemptStart,
               });
 

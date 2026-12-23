@@ -8,7 +8,7 @@ import {
   kindFromStatus,
   parseRetryAfterMs,
 } from './ai/provider';
-import { SYSTEM_INSTRUCTION, buildUserPrompt, parseModelOutput } from './ai/prompt';
+import { buildUserPrompt, parseProviderOutput, systemFor } from './ai/prompt';
 
 /** Sous-ensemble du client @google/genai utilisé (facilite les tests). */
 export interface GeminiClientLike {
@@ -74,7 +74,7 @@ export class GeminiService implements AiProvider {
           ]
         : buildUserPrompt(input),
       config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
+        systemInstruction: systemFor(input),
         responseMimeType: 'application/json',
         responseSchema: RESPONSE_SCHEMA,
         temperature: 0.1,
@@ -93,7 +93,7 @@ export class GeminiService implements AiProvider {
       throw toProviderError(err, signal);
     }
 
-    const output = parseModelOutput(text, input.choices.length);
+    const output = parseProviderOutput(text, input);
     if (!output) {
       throw new ProviderError('gemini', 'invalid_response', 'Réponse Gemini non conforme au schéma JSON.');
     }

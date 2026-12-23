@@ -4,17 +4,19 @@ import type { AppConfig } from '../config/environment';
 import type { AiRouter } from '../services/ai-router.service';
 import type { FeedbackService } from '../services/feedback.service';
 import type { QuestionService } from '../services/question.service';
-import { AnswerRequestSchema, FeedbackRequestSchema } from '../validators/answer.schema';
+import type { ScreenService } from '../services/screen.service';
+import { AnswerRequestSchema, FeedbackRequestSchema, ScreenRequestSchema } from '../validators/answer.schema';
 
 export interface ControllerDeps {
   config: AppConfig;
   router: AiRouter;
   questions: QuestionService;
+  screens: ScreenService;
   feedback: FeedbackService;
   startedAt: number;
 }
 
-export function createAnswerController({ config, router, questions, feedback, startedAt }: ControllerDeps) {
+export function createAnswerController({ config, router, questions, screens, feedback, startedAt }: ControllerDeps) {
   return {
     /** POST /api/v1/answer */
     async answer(req: Request, res: Response) {
@@ -27,6 +29,18 @@ export function createAnswerController({ config, router, questions, feedback, st
       });
 
       const result = await questions.answer(body, controller.signal);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
+    },
+
+    /** POST /api/v1/screen — capture de l'écran projeté (mode téléphone). */
+    async screen(req: Request, res: Response) {
+      const body = ScreenRequestSchema.parse(req.body);
+      const controller = new AbortController();
+      res.on('close', () => {
+        if (!res.writableFinished) controller.abort();
+      });
+      const result = await screens.analyze(body, controller.signal);
       res.setHeader('Cache-Control', 'no-store');
       res.json(result);
     },

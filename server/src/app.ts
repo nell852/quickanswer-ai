@@ -17,6 +17,7 @@ import { AnthropicService } from './services/anthropic.service';
 import { OpenRouterService, XaiService } from './services/openrouter.service';
 import { GroqService } from './services/groq.service';
 import { type CachedAnswer, QuestionService } from './services/question.service';
+import { type CachedScreen, ScreenService } from './services/screen.service';
 import { type Logger, createLogger } from './utils/logger';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -36,6 +37,7 @@ export interface AppInstance {
   app: Express;
   router: AiRouter;
   questions: QuestionService;
+  screens: ScreenService;
   cache: CacheService<CachedAnswer>;
   feedback: FeedbackService;
 }
@@ -77,10 +79,11 @@ export function createApp(deps: AppDeps): AppInstance {
     consensus: config.ai.consensus === true,
     timeoutMs: config.ai.timeoutMs,
   });
+  const screens = new ScreenService(router, new CacheService<CachedScreen>(100, config.cache.ttlMs), logger);
   const feedback = new FeedbackService(
     deps.feedbackFile === undefined ? resolve(REPO_ROOT, 'server', 'data', 'feedback.jsonl') : deps.feedbackFile,
   );
-  const controller = createAnswerController({ config, router, questions, feedback, startedAt: Date.now() });
+  const controller = createAnswerController({ config, router, questions, screens, feedback, startedAt: Date.now() });
 
   const app = express();
   app.disable('x-powered-by');
@@ -101,7 +104,8 @@ export function createApp(deps: AppDeps): AppInstance {
   const api = express.Router();
   api.use(createCors(policy));
   api.use(createOriginGuard(policy));
-  // 3 Mo : une question peut contenir quelques images (≈ 50 à 150 ko chacune en base64).
+  // 3 Mo : une question peut contenir quelques images (≈ 50 à 150 ko chacune en base64)
+  // ou une capture d'écran du téléphone (≈ 150 à 400 ko en base64).
   api.use(express.json({ limit: '3mb', strict: true, type: 'application/json' }));
   api.use(createAnswerRoutes(controller, createRateLimiter(config.security.rateLimit)));
   app.use('/api/v1', api);
@@ -130,5 +134,5 @@ export function createApp(deps: AppDeps): AppInstance {
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));
 
-  return { app, router, questions, cache, feedback };
+  return { app, router, questions, screens, cache, feedback };
 }

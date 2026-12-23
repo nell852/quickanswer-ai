@@ -7,12 +7,14 @@ import {
   kindFromStatus,
   parseRetryAfterMs,
 } from './ai/provider';
-import { SYSTEM_INSTRUCTION, buildUserPrompt, parseModelOutput } from './ai/prompt';
+import { buildUserPrompt, parseProviderOutput, systemFor } from './ai/prompt';
 
 const ENDPOINT = 'https://api.anthropic.com/v1/messages';
 const API_VERSION = '2023-06-01';
 /** Pause quand Anthropic signale un quota sans préciser de délai. */
 const QUOTA_PAUSE_MS = 30_000;
+/** Crédit Anthropic épuisé : nouvel essai dans une heure (le temps de recharger). */
+const NO_CREDIT_PAUSE_MS = 60 * 60_000;
 
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -56,7 +58,7 @@ export class AnthropicService implements AiProvider {
     const images = input.images ?? [];
     const body = {
       model: this.model,
-      system: SYSTEM_INSTRUCTION,
+      system: systemFor(input),
       max_tokens: 1024,
       // Pas de « temperature » : les modèles Claude récents la refusent (400).
       messages: [
@@ -91,22 +93,29 @@ export class AnthropicService implements AiProvider {
 
     if (!response.ok) {
       // 529 = surcharge momentanée d'Anthropic : traitée comme une panne passagère.
-      const kind = response.status === 529 ? 'unavailable' : kindFromStatus(response.status);
+      // Crédit épuisé : Anthropic répond 400 « credit balance is too low ». Ce n'est
+      // pas une requête invalide : on met Claude en pause (pas de nouvel essai inutile).
+      const noCredit = /credit balance/i.test(payload?.error?.message ?? '');
+      const kind = response.status === 529 ? 'unavailable' : noCredit ? 'quota' : kindFromStatus(response.status);
       const header = response.headers.get('retry-after');
       const retryAfterMs =
         kind === 'quota'
           ? header && Number.isFinite(Number(header))
             ? Number(header) * 1000
-            : (parseRetryAfterMs(payload?.error?.message) ?? QUOTA_PAUSE_MS)
+            : noCredit
+              ? NO_CREDIT_PAUSE_MS
+              : (parseRetryAfterMs(payload?.error?.message) ?? QUOTA_PAUSE_MS)
           : undefined;
-      throw new ProviderError('anthropic', kind, `Anthropic a répondu HTTP ${response.status}.`, retryAfterMs, response.status);
+      // Le message d'erreur de l'API (jamais la clé) aide à diagnostiquer un refus (400).
+      const detail = typeof payload?.error?.message === 'string' ? ` ${payload.error.message.slice(0, 200)}` : '';
+      throw new ProviderError('anthropic', kind, `Anthropic a répondu HTTP ${response.status}.${detail}`, retryAfterMs, response.status);
     }
 
     const out = (payload?.content ?? [])
       .filter((b) => b.type === 'text' && typeof b.text === 'string')
       .map((b) => b.text)
       .join('');
-    const output = parseModelOutput(out, input.choices.length);
+    const output = parseProviderOutput(out, input);
     if (!output) {
       throw new ProviderError('anthropic', 'invalid_response', 'Réponse Claude non conforme au schéma JSON.');
     }

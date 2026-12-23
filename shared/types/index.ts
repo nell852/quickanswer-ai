@@ -116,6 +116,54 @@ export interface PublicConfig {
   timeoutMs: number;
 }
 
+/* -------------------------------------------------------------------------- */
+/*                     Mode « écran projeté » (capture)                       */
+/* -------------------------------------------------------------------------- */
+
+/** Corps de POST /api/v1/screen : une capture de l'écran projeté (téléphone). */
+export interface ScreenRequest {
+  requestId: string;
+  /** Capture JPEG/PNG/WebP réduite par l'extension (base64 sans préfixe data:). */
+  image: Omit<QuestionImage, 'label'>;
+  /** Code langue ISO 639-1 ou `auto`. */
+  language: string;
+}
+
+/**
+ * - `answered`    : question et propositions lues, réponse proposée ;
+ * - `no_question` : aucune question à l'écran (menu, chargement, résultats) ;
+ * - `unreadable`  : texte coupé, flou ou masqué — aucune réponse inventée.
+ */
+export type ScreenStatus = 'answered' | 'no_question' | 'unreadable';
+
+/** Réponse de POST /api/v1/screen */
+export interface ScreenResult {
+  requestId: string;
+  status: ScreenStatus;
+  /** Question lue à l'écran ('' si aucune). */
+  question: string;
+  /** Propositions dans l'ordre d'affichage (haut → bas, gauche → droite). */
+  choices: string[];
+  /** Propositions indexées par lettre : { A: "…", B: "…" }. */
+  options: Record<string, string>;
+  /** Lettre(s) de la bonne réponse (« B », « A, C ») ; '' pour une question ouverte ou sans réponse. */
+  answer: string;
+  /** Texte de la réponse proposée. */
+  answerText: string;
+  choiceIndices: number[];
+  /** Justification courte. */
+  explanation: string;
+  /** Confiance entre 0 et 1 (0 si rien n'a été lu). */
+  confidence: number;
+  answerStatus: AnswerStatus;
+  provider: ProviderName;
+  model: string;
+  /** true si la même capture a déjà été analysée (cache serveur). */
+  cached: boolean;
+  /** Temps de traitement côté serveur (ms). */
+  processingTimeMs: number;
+}
+
 export type FeedbackReason = 'incorrect' | 'incomplete' | 'other';
 
 /** Corps de POST /api/v1/feedback — aucune donnée personnelle. */

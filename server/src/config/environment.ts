@@ -130,6 +130,8 @@ export const LIMITS = {
   /** Images d'une question (réduites par l'extension à 768 px, JPEG). */
   maxImages: 4,
   maxImageBase64: 700_000,
+  /** Capture d'écran du mode « écran projeté » (≈ 1280 px de haut, JPEG). */
+  maxScreenBase64: 1_500_000,
 } as const;
 
 /**

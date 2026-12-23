@@ -1,5 +1,5 @@
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
-import { CheckCircle2, Frame, Globe, Loader2, PanelTopOpen, Plus, RefreshCw, ShieldCheck, Trash2, XCircle } from 'lucide-react';
+import { CheckCircle2, Frame, Globe, Loader2, PanelTopOpen, Plus, RefreshCw, ShieldCheck, Smartphone, Trash2, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { BackendStatus } from '@quickanswer/shared';
 import { SettingsPanel } from '../components/SettingsPanel';
@@ -83,6 +83,8 @@ export function Popup() {
   const [notice, setNotice] = useState<Notice>(null);
   const [newHost, setNewHost] = useState('');
   const [frameHosts, setFrameHosts] = useState<string[]>([]);
+  /** Fenêtre courante : le panneau latéral s'y ouvre (appel synchrone au clic, geste utilisateur requis). */
+  const [windowId, setWindowId] = useState<number | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -90,6 +92,13 @@ export function Popup() {
       'qa-popup m-0 w-[380px] bg-canvas text-zinc-900 antialiased dark:bg-night dark:text-zinc-100',
     );
   }, [theme]);
+
+  useEffect(() => {
+    chrome.windows
+      ?.getCurrent()
+      .then((w) => setWindowId(w.id ?? null))
+      .catch(() => setWindowId(null));
+  }, []);
 
   useEffect(() => {
     getActiveTab()
@@ -161,6 +170,18 @@ export function Popup() {
       : Promise.resolve();
 
   const authorizeFrames = () => authorize(pendingFrames, 'Contenu intégré autorisé : ses questions apparaîtront dans le panneau.');
+
+  /** Mode « écran projeté » : ouvre le panneau latéral de Chrome. */
+  const openScreenMode = () => {
+    if (windowId === null || !chrome.sidePanel?.open) {
+      setNotice({ tone: 'error', text: 'Panneau latéral indisponible : Chrome 116 ou plus récent est requis.' });
+      return;
+    }
+    chrome.sidePanel
+      .open({ windowId })
+      .then(() => window.close())
+      .catch(() => setNotice({ tone: 'error', text: 'Impossible d’ouvrir le panneau latéral.' }));
+  };
 
   const showPanel = async () => {
     if (!tab) return;
@@ -310,6 +331,22 @@ export function Popup() {
                 </motion.p>
               )}
             </AnimatePresence>
+          </section>
+
+          {/* Mode écran projeté (téléphone) */}
+          <section className="rounded-xl border border-zinc-900/[0.06] bg-white p-3.5 shadow-soft dark:border-white/[0.06] dark:bg-night-raised">
+            <div className="flex items-center gap-2.5">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-zinc-900/[0.04] text-zinc-500 dark:bg-white/[0.05] dark:text-zinc-400">
+                <Smartphone size={15} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-semibold">Téléphone projeté</div>
+                <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400">Quiz d’une application iPhone ou Android affiché sur le PC</div>
+              </div>
+            </div>
+            <Button variant="secondary" className="mt-3 w-full" onClick={openScreenMode} data-testid="qa-open-screen-mode">
+              Ouvrir le mode écran projeté
+            </Button>
           </section>
 
           {/* Serveur & fournisseurs IA */}

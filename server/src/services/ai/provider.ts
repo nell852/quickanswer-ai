@@ -19,6 +19,11 @@ export interface PromptInput {
    * reprend le raisonnement complet (réflexion plus poussée) pour trancher.
    */
   review?: Array<{ answer: string; choiceIndices: number[] }>;
+  /**
+   * Mode « écran projeté » : la question et ses propositions ne sont pas
+   * connues, le modèle les lit lui-même sur la capture jointe (`images`).
+   */
+  screen?: boolean;
 }
 
 export type ProviderErrorKind =

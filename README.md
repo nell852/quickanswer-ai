@@ -45,6 +45,7 @@ Extension Chrome (Manifest V3) qui **détecte automatiquement les questions** af
 | **Performance** | Modèles rapides (GPT-OSS 120B sur Groq avec raisonnement minimal, Gemini 3.5 Flash-Lite), payload minimal, cache serveur + cache du service worker + cache de la page, mutualisation des requêtes identiques, **annulation des requêtes obsolètes** (côté extension ET côté serveur), timeouts configurables. Temps réel affiché. |
 | **Interface** | Panneau React + Tailwind + Framer Motion + Lucide, **isolé dans un Shadow DOM**, déplaçable, redimensionnable, réductible en pastille, thèmes clair / sombre / système, police Inter embarquée, 10 états visuels. |
 | **Iframes** | Quiz intégrés dans un cadre (LMS, H5P…) détectés : la question est relayée au **panneau de la page principale** (pas de panneau coincé dans le cadre). Si seule l'iframe est autorisée, le panneau s'affiche dans l'iframe. La popup repère les iframes de la page et propose de les autoriser en même temps. |
+| **Écran projeté (iPhone / Android)** | Quiz d'une **application mobile** projetée sur le PC (AirPlay, scrcpy…) : capture de la fenêtre ou de l'onglet choisi via le sélecteur de partage de Chrome, détection locale des nouveaux écrans stables (minuteurs ignorés, aucun envoi en double), lecture **et** réponse par une IA qui lit les images en un seul appel, **panneau latéral** (question, propositions A-D, réponse, justification, confiance, temps, historique, temps moyen). Écran illisible : aucune réponse inventée. Application qui bloque la capture : signalée (écran noir) + **saisie manuelle**. Voir [docs/ECRAN-PROJETE.md](docs/ECRAN-PROJETE.md). |
 | **Popup** | Autorisation du site courant (permission explicite), sites autorisés, sélecteurs CSS par site, thème, taille, langue, URL du backend, délai, état du serveur et des fournisseurs, effacement de l'historique. |
 
 ## Démarrage rapide (Windows / PowerShell)
@@ -90,6 +91,7 @@ Le guide pas à pas, avec captures des étapes et le dépannage, est dans **[doc
 | Document | Contenu |
 |---|---|
 | [docs/INSTALLATION_WINDOWS.md](docs/INSTALLATION_WINDOWS.md) | Installation complète sous Windows, obtention des clés Groq et Gemini, chargement dans Chrome, vérifications, dépannage |
+| [docs/ECRAN-PROJETE.md](docs/ECRAN-PROJETE.md) | Mode « écran projeté » : projeter un iPhone ou un Android sous Windows 11, démarrer la capture, réglages, applications protégées, performances mesurées, dépannage |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Toutes les variables `.env`, les paramètres de l'extension, les sélecteurs CSS, le changement de modèle, le déploiement sur un autre port ou serveur |
 
 ## Architecture du projet
@@ -173,6 +175,7 @@ Le test « live » (vraies API) n'est jamais compté comme réussi s'il n'a pas 
 | `POST` | `/api/v1/answer` | `{ requestId, question, choices[], language }` → `{ requestId, answer, confidence, status, language, choiceIndex, provider, model, cached, latencyMs }` |
 | `GET` | `/api/v1/health` | État du serveur et de chaque fournisseur (`ok` / `degraded` / `down`, pauses de quota) |
 | `GET` | `/api/v1/config` | Configuration non sensible (modèles, ordre, limites) ; jamais de clé |
+| `POST` | `/api/v1/screen` | Mode écran projeté : `{ requestId, image: { mime, data }, language }` → `{ status, question, choices, options, answer, answerText, explanation, confidence, processingTimeMs, … }` |
 | `POST` | `/api/v1/feedback` | Signalement d'une réponse incorrecte (empreinte de la question, réponse, motif) |
 
 Erreurs : `{ "error": { "code": "AI_UNAVAILABLE", "message": "…" } }` avec les codes `VALIDATION_ERROR`, `RATE_LIMITED`, `FORBIDDEN_ORIGIN`, `NO_PROVIDER`, `AI_UNAVAILABLE`, `AI_TIMEOUT`, `AI_INVALID_RESPONSE`, `PAYLOAD_TOO_LARGE`, `NOT_FOUND`, `INTERNAL_ERROR`.
@@ -186,7 +189,7 @@ Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/v1/answer -Content
 ## Sécurité et vie privée
 
 - **Clés API uniquement côté serveur** (`server/.env`, ignoré par git). L'extension ne contient aucune clé ; le build est vérifié.
-- **Permissions minimales** : `storage`, `scripting`, `activeTab`. Les sites sont des **permissions optionnelles demandées une par une** ; aucune lecture de page tant que vous n'avez pas autorisé un site. `localhost` est pré-autorisé pour joindre le backend local et la démo.
+- **Permissions minimales** : `storage`, `scripting`, `activeTab`, plus `sidePanel` et `desktopCapture` pour le mode écran projeté (capture uniquement de la source que vous choisissez dans le sélecteur de Chrome, bandeau « partage en cours » affiché). Les sites sont des **permissions optionnelles demandées une par une** ; aucune lecture de page tant que vous n'avez pas autorisé un site. `localhost` est pré-autorisé pour joindre le backend local et la démo.
 - **CORS strict + contrôle d'origine** : seule l'extension (ID fixe `ejodhobdanckpjdgjplpdbgbacojjioj`) est acceptée, plus les outils locaux sans origine (désactivable via `ALLOW_NO_ORIGIN=false`).
 - **Validation Zod** de toutes les entrées (serveur, messages du service worker, réponses du serveur, sortie de l'IA). Limite de 3 Mo par requête (images comprises), limitation de débit par IP, en-têtes Helmet.
 - **Protection contre l'injection de prompt** : le texte de la page est encapsulé en JSON dans des balises `<donnees>` et l'instruction système interdit de le traiter comme des consignes.

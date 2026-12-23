@@ -7,6 +7,7 @@ export function createAnswerRoutes(
 ): Router {
   const router = Router();
   router.post('/answer', limiter, controller.answer);
+  router.post('/screen', limiter, controller.screen);
   router.post('/feedback', limiter, controller.feedback);
   router.get('/health', controller.health);
   router.get('/config', controller.config);

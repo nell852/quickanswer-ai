@@ -92,3 +92,61 @@ export const ModelOutputSchema = z.object({
 });
 
 export type ModelOutput = z.infer<typeof ModelOutputSchema>;
+
+/** Corps de POST /api/v1/screen : une capture de l'écran projeté. */
+export const ScreenRequestSchema = z
+  .object({
+    requestId: RequestIdSchema,
+    image: z
+      .object({
+        mime: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+        data: z
+          .string()
+          .min(16)
+          .max(LIMITS.maxScreenBase64)
+          .regex(/^[A-Za-z0-9+/]+={0,2}$/, 'Image base64 invalide.'),
+      })
+      .strict(),
+    language: LanguageSchema,
+  })
+  .strict();
+
+export type ValidatedScreenRequest = z.infer<typeof ScreenRequestSchema>;
+
+const screenText = (max: number) =>
+  z
+    .string()
+    .catch('')
+    .transform(sanitizeText)
+    .transform((v) => v.slice(0, max));
+
+/** Sortie JSON du modèle en mode capture d'écran (lecture + réponse). */
+export const ScreenModelOutputSchema = z.object({
+  lisible: z.boolean(),
+  raison: z.enum(['ok', 'aucune_question', 'illisible']).catch('illisible'),
+  question: screenText(LIMITS.maxQuestionLength),
+  choices: z.array(screenText(LIMITS.maxChoiceLength)).max(LIMITS.maxChoices).catch([])
+    .transform((list) => list.filter((c) => c.length > 0)),
+  multiple: z.boolean().catch(false),
+  answer: screenText(500),
+  choiceIndices: z.array(z.coerce.number().int().min(0)).max(10).catch([]),
+  explication: screenText(300),
+  confidence: z.coerce.number().min(0).max(1).catch(0),
+  status: z.enum(['success', 'uncertain', 'ambiguous', 'unknown']).catch('unknown'),
+  language: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z]{2}(-[a-z]{2})?$/)
+    .optional()
+    .catch(undefined),
+});
+
+/** Ce que le modèle a lu à l'écran. */
+export interface ScreenRead {
+  reason: 'ok' | 'aucune_question' | 'illisible';
+  question: string;
+  choices: string[];
+  multiple: boolean;
+  explanation: string;
+}

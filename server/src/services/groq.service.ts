@@ -8,7 +8,7 @@ import {
   kindFromStatus,
   parseRetryAfterMs,
 } from './ai/provider';
-import { SYSTEM_INSTRUCTION, buildUserPrompt, parseModelOutput } from './ai/prompt';
+import { buildUserPrompt, parseProviderOutput, systemFor } from './ai/prompt';
 
 export interface GroqChatParams {
   model: string;
@@ -131,7 +131,7 @@ export class GroqService implements AiProvider {
         {
           model,
           messages: [
-            { role: 'system', content: SYSTEM_INSTRUCTION },
+            { role: 'system', content: systemFor(input) },
             { role: 'user', content: buildUserPrompt(input) },
           ],
           response_format: { type: 'json_object' },
@@ -147,7 +147,7 @@ export class GroqService implements AiProvider {
       throw toProviderError(err, signal);
     }
 
-    const output = parseModelOutput(text, input.choices.length);
+    const output = parseProviderOutput(text, input);
     if (!output) {
       throw new ProviderError('groq', 'invalid_response', 'Réponse Groq non conforme au schéma JSON.');
     }

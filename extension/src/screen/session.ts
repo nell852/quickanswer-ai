@@ -1,0 +1,201 @@
+import type { ScreenResult } from '@quickanswer/shared';
+import type { EncodeOptions, EncodedImage } from './capture';
+import {
+  ChangeDetector,
+  type GrayFrame,
+  type Sensitivity,
+  SENSITIVITY_PRESETS,
+  canonicalQuestion,
+  contentBounds,
+} from './frame-analyzer';
+
+/** Source d'images (FrameSampler en vrai, double en test). */
+export interface FrameSource {
+  sampleGray(): GrayFrame | null;
+  encode(bounds: ReturnType<typeof contentBounds>, options: EncodeOptions): Promise<EncodedImage | null>;
+}
+
+export type ScreenQuality = 'standard' | 'high';
+
+export interface ScreenSettings {
+  /** Images analysées par seconde (détection de changement, en local). */
+  fps: 2 | 4 | 6;
+  sensitivity: Sensitivity;
+  /** standard : 1280 px max ; high : 1600 px (petits textes, écran entier). */
+  quality: ScreenQuality;
+}
+
+export const DEFAULT_SCREEN_SETTINGS: ScreenSettings = { fps: 6, sensitivity: 'normal', quality: 'standard' };
+
+export const QUALITY_PRESETS: Record<ScreenQuality, EncodeOptions> = {
+  standard: { maxSide: 1280, quality: 0.82 },
+  high: { maxSide: 1600, quality: 0.88 },
+};
+
+export type WatchState = 'watching' | 'moving' | 'black' | 'analyzing';
+
+export type SessionEvent =
+  | { type: 'state'; state: WatchState }
+  | {
+      type: 'result';
+      result: ScreenResult;
+      /** Délai entre l'écran stabilisé et la réponse affichée (ms). */
+      totalMs: number;
+      /** Aperçu (data: URL) de l'image envoyée. */
+      preview: string;
+      imageBytes: number;
+    }
+  /** La même question a été relue (réponse dévoilée, minuteur…) : affichage inchangé. */
+  | { type: 'same' }
+  | { type: 'error'; message: string };
+
+export type SendScreen = (image: EncodedImage, signal: AbortSignal) => Promise<ScreenResult>;
+
+/** Écran noir pendant au moins ce délai avant de le signaler (simple transition sinon). */
+const BLACK_NOTICE_MS = 1200;
+/** Nouvelles lectures d'un écran jugé illisible (texte en cours d'animation…). */
+const MAX_UNREADABLE_RETRIES = 1;
+
+/**
+ * Surveillance de l'écran projeté : échantillonne le flux, détecte les
+ * nouveaux écrans stables et n'envoie au serveur que ceux-là. Une requête
+ * en cours est annulée dès qu'un nouvel écran arrive (question suivante).
+ */
+export class ScreenSession {
+  private readonly detector: ChangeDetector;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private inflight: AbortController | null = null;
+  private state: WatchState | null = null;
+  private blackSince: number | null = null;
+  private lastKey: string | null = null;
+  private unreadableStreak = 0;
+  private sampling = false;
+
+  constructor(
+    private readonly source: FrameSource,
+    private readonly send: SendScreen,
+    private readonly emit: (event: SessionEvent) => void,
+    private settings: ScreenSettings = DEFAULT_SCREEN_SETTINGS,
+    private readonly now: () => number = () => performance.now(),
+  ) {
+    this.detector = new ChangeDetector(SENSITIVITY_PRESETS[settings.sensitivity]);
+  }
+
+  get running(): boolean {
+    return this.timer !== null;
+  }
+
+  start(): void {
+    if (this.timer) return;
+    this.setState('watching');
+    this.timer = setInterval(() => void this.tick(), Math.round(1000 / this.settings.fps));
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.inflight?.abort();
+    this.inflight = null;
+    this.detector.reset();
+    this.state = null;
+  }
+
+  updateSettings(settings: ScreenSettings): void {
+    const restart = this.timer !== null && settings.fps !== this.settings.fps;
+    this.settings = settings;
+    this.detector.setOptions(SENSITIVITY_PRESETS[settings.sensitivity]);
+    if (restart && this.timer) {
+      clearInterval(this.timer);
+      this.timer = setInterval(() => void this.tick(), Math.round(1000 / settings.fps));
+    }
+  }
+
+  /** Un échantillon : appelée à intervalle régulier (publique pour les tests). */
+  async tick(): Promise<void> {
+    if (this.sampling) return;
+    this.sampling = true;
+    try {
+      const frame = this.source.sampleGray();
+      if (!frame) return;
+      const now = this.now();
+      const verdict = this.detector.push(frame, now);
+
+      if (verdict === 'black') {
+        this.blackSince ??= now;
+        if (now - this.blackSince >= BLACK_NOTICE_MS) this.setState('black');
+        return;
+      }
+      this.blackSince = null;
+      if (verdict === 'moving') {
+        if (!this.inflight) this.setState('moving');
+        return;
+      }
+      if (verdict !== 'commit') {
+        if (!this.inflight) this.setState('watching');
+        return;
+      }
+      await this.analyze(frame, now);
+    } finally {
+      this.sampling = false;
+    }
+  }
+
+  private async analyze(frame: GrayFrame, committedAt: number): Promise<void> {
+    this.inflight?.abort();
+    const controller = new AbortController();
+    this.inflight = controller;
+    this.setState('analyzing');
+
+    const image = await this.source.encode(contentBounds(frame), QUALITY_PRESETS[this.settings.quality]);
+    if (!image || controller.signal.aborted) {
+      if (this.inflight === controller) this.inflight = null;
+      return;
+    }
+    // L'envoi ne bloque pas l'échantillonnage : un nouvel écran peut l'annuler.
+    void this.send(image, controller.signal).then(
+      (result) => {
+        if (controller.signal.aborted) return;
+        this.inflight = null;
+        this.handleResult(result, image, committedAt);
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted) return;
+        this.inflight = null;
+        this.setState('watching');
+        this.emit({ type: 'error', message: err instanceof Error ? err.message : 'Erreur inconnue.' });
+      },
+    );
+  }
+
+  private handleResult(result: ScreenResult, image: EncodedImage, committedAt: number): void {
+    this.setState('watching');
+    if (result.status === 'unreadable' && this.unreadableStreak < MAX_UNREADABLE_RETRIES) {
+      // Texte peut-être encore en animation : l'écran sera relu dès qu'il sera stable.
+      this.unreadableStreak++;
+      this.detector.forgetCommitted();
+    } else if (result.status !== 'unreadable') {
+      this.unreadableStreak = 0;
+    }
+    if (result.status === 'answered') {
+      const key = canonicalQuestion(result.question, result.choices);
+      if (key === this.lastKey) {
+        this.emit({ type: 'same' });
+        return;
+      }
+      this.lastKey = key;
+    }
+    this.emit({
+      type: 'result',
+      result,
+      totalMs: Math.round(this.now() - committedAt),
+      preview: image.previewUrl,
+      imageBytes: Math.round((image.data.length * 3) / 4),
+    });
+  }
+
+  private setState(state: WatchState): void {
+    if (state === this.state) return;
+    this.state = state;
+    this.emit({ type: 'state', state });
+  }
+}

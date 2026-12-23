@@ -38,7 +38,7 @@ function extensionAssets(): Plugin {
 
 /**
  * Deux builds complémentaires dans le même dossier dist/ :
- *  - mode par défaut : popup (HTML) + service worker (module ES) ;
+ *  - mode par défaut : popup et panneau latéral (HTML) + service worker (module ES) ;
  *  - mode "content"   : content script au format IIFE (les content scripts
  *    Manifest V3 ne peuvent pas être des modules ES).
  * Le script scripts/build.mjs enchaîne les deux.
@@ -89,6 +89,7 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         input: {
           popup: resolve(root, 'src/popup/popup.html'),
+          sidepanel: resolve(root, 'src/sidepanel/sidepanel.html'),
           'service-worker': resolve(root, 'src/background/service-worker.ts'),
         },
         output: {
