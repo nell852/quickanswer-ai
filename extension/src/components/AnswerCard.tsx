@@ -128,7 +128,7 @@ function AnswerBody({
       <p
         key={answer.requestId}
         data-testid="qa-answer"
-        className="qa-shine-text text-[17px] font-semibold leading-snug tracking-[-0.015em] text-zinc-900 dark:text-white"
+        className="qa-shine-text text-[21px] font-bold leading-tight tracking-[-0.02em] text-zinc-900 dark:text-white"
       >
         {answer.answer}
       </p>

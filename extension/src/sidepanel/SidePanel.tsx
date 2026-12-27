@@ -633,7 +633,7 @@ function ResultCard({ view, dimmed }: { view: ResultView; dimmed: boolean }) {
 
       <div className="mt-3 rounded-lg bg-zinc-900/[0.035] px-3 py-2.5 dark:bg-white/[0.05]">
         <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-zinc-400">Réponse proposée</div>
-        <div className="mt-0.5 text-[16px] font-bold leading-snug" data-testid="qa-answer">
+        <div className="mt-0.5 text-[21px] font-bold leading-tight tracking-[-0.01em]" data-testid="qa-answer">
           {view.answer ? `${view.answer} — ` : ''}
           {view.answerText}
         </div>

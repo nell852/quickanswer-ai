@@ -48,7 +48,13 @@ export interface RoutedOutput {
 }
 
 const AUTH_COOLDOWN_MS = 5 * 60_000;
-const OUTAGE_COOLDOWN_MS = 15_000;
+/**
+ * Pause après panne réseau / 5xx répétés. Courte, car sur un quiz rapide une
+ * coupure Wi-Fi passagère (fréquente quand la recopie AirPlay et les appels IA
+ * partagent le réseau) ne doit pas écarter un fournisseur plusieurs questions
+ * de suite. Le compteur d'échecs se remet à zéro au premier succès.
+ */
+const OUTAGE_COOLDOWN_MS = 5_000;
 const MIN_TIME_FOR_RETRY_MS = 1500;
 const RPM_WINDOW_MS = 60_000;
 /** Au-delà de cette latence récente, le fournisseur prioritaire cède sa place. */
