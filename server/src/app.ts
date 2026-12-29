@@ -17,7 +17,7 @@ import { AnthropicService } from './services/anthropic.service';
 import { OpenRouterService, XaiService } from './services/openrouter.service';
 import { GroqService } from './services/groq.service';
 import { type CachedAnswer, QuestionService } from './services/question.service';
-import { type CachedScreen, ScreenService } from './services/screen.service';
+import { type CachedScreen, ScreenService, type WebSearcher } from './services/screen.service';
 import { type Logger, createLogger } from './utils/logger';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -29,6 +29,11 @@ export interface AppDeps {
   logger?: Logger;
   /** Fournisseurs injectables (tests). Par défaut : Groq et Gemini selon AI_PROVIDERS. */
   providers?: AiProvider[];
+  /**
+   * Recherche web de secours (tests). undefined => instance Gemini par défaut
+   * si AI_WEB_SEARCH et GEMINI_API_KEY ; null => désactivée.
+   */
+  searcher?: WebSearcher | null;
   /** Fichier JSONL des signalements ; null pour ne rien écrire sur disque. */
   feedbackFile?: string | null;
 }
@@ -79,7 +84,17 @@ export function createApp(deps: AppDeps): AppInstance {
     consensus: config.ai.consensus === true,
     timeoutMs: config.ai.timeoutMs,
   });
-  const screens = new ScreenService(router, new CacheService<CachedScreen>(100, config.cache.ttlMs), logger);
+  const searcher =
+    deps.searcher !== undefined
+      ? deps.searcher
+      : config.ai.webSearch && config.providers.gemini.apiKey
+        ? new GeminiService({
+            apiKey: config.providers.gemini.apiKey,
+            model: config.providers.gemini.model,
+            thinkingBudget: config.providers.gemini.thinkingBudget,
+          })
+        : null;
+  const screens = new ScreenService(router, new CacheService<CachedScreen>(100, config.cache.ttlMs), logger, searcher);
   const feedback = new FeedbackService(
     deps.feedbackFile === undefined ? resolve(REPO_ROOT, 'server', 'data', 'feedback.jsonl') : deps.feedbackFile,
   );

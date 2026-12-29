@@ -69,6 +69,12 @@ const EnvSchema = z.object({
   AI_STRICT_ORDER: booleanFromString.default(false),
   /** Double avis : deux IA répondent en parallèle, un arbitre tranche si elles divergent. */
   AI_CONSENSUS: booleanFromString.default(true),
+  /**
+   * Recherche web de secours (Gemini + Google Search) : en mode « écran
+   * projeté », si la réponse de mémoire est incertaine, on relance une
+   * recherche web pour trancher. Nécessite GEMINI_API_KEY.
+   */
+  AI_WEB_SEARCH: booleanFromString.default(true),
   /** Délai (depuis le début de la question) pendant lequel on attend le second avis. */
   AI_CONSENSUS_WAIT_MS: z.coerce.number().int().min(0).max(60000).default(2500),
 
@@ -109,6 +115,8 @@ export interface AppConfig {
     /** Pas de réordonnancement selon la vitesse. */
     strictOrder?: boolean;
     consensusWaitMs?: number;
+    /** Recherche web de secours en mode « écran projeté » (Gemini + Google Search). */
+    webSearch?: boolean;
   };
   security: {
     allowedOrigins: string[];
@@ -174,6 +182,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       strictOrder: e.AI_STRICT_ORDER,
       consensus: e.AI_CONSENSUS,
       consensusWaitMs: e.AI_CONSENSUS_WAIT_MS,
+      webSearch: e.AI_WEB_SEARCH,
     },
     security: {
       allowedOrigins: e.ALLOWED_ORIGINS,

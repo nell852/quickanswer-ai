@@ -3,12 +3,23 @@ import type { ScreenResult, ScreenStatus } from '@quickanswer/shared';
 import type { Logger } from '../utils/logger';
 import type { ValidatedScreenRequest } from '../validators/answer.schema';
 import type { ProviderOutput } from './ai/prompt';
+import type { PromptInput } from './ai/provider';
 import type { AiRouter } from './ai-router.service';
 import type { CacheService } from './cache.service';
 import { postProcess } from './question.service';
 
 /** Résultat mis en cache (sans l'identifiant de requête ni le temps de traitement). */
 export type CachedScreen = Omit<ScreenResult, 'requestId' | 'cached' | 'processingTimeMs'>;
+
+/**
+ * Fournisseur de recherche web (Gemini + Google Search). Utilisé en secours
+ * quand la lecture d'écran produit une réponse de mémoire incertaine.
+ */
+export interface WebSearcher {
+  readonly model: string;
+  isConfigured(): boolean;
+  generateGrounded(input: PromptInput, signal: AbortSignal): Promise<ProviderOutput & { model: string }>;
+}
 
 const LETTERS = 'ABCDEFGHIJ';
 
@@ -25,6 +36,8 @@ export class ScreenService {
     private readonly router: AiRouter,
     private readonly cache: CacheService<CachedScreen>,
     private readonly logger: Logger,
+    /** Recherche web de secours (null = désactivée). */
+    private readonly searcher: WebSearcher | null = null,
   ) {}
 
   async analyze(req: ValidatedScreenRequest, signal: AbortSignal): Promise<ScreenResult> {
@@ -44,18 +57,83 @@ export class ScreenService {
       },
       signal,
     );
-    const value = toScreenResult(output as ProviderOutput, provider, model, req.language);
+    const read = (output as ProviderOutput).screen;
+    let value = toScreenResult(output as ProviderOutput, provider, model, req.language);
+
+    // Réponse de mémoire incertaine : on relance une recherche web pour trancher.
+    if (
+      this.searcher?.isConfigured() &&
+      value.status === 'answered' &&
+      value.answerStatus !== 'success' &&
+      value.question.length >= 3
+    ) {
+      const grounded = await this.search(req, value, read?.multiple === true, signal);
+      if (grounded) value = grounded;
+    }
+
     // Écran sans question ou illisible : pas de cache (l'image suivante sera différente de toute façon).
     if (value.status === 'answered') this.cache.set(key, value);
     const processingTimeMs = Date.now() - started;
     this.logger.info('screen analyzed', {
       requestId: req.requestId,
       status: value.status,
-      provider,
+      provider: value.provider,
       choices: value.choices.length,
       ms: processingTimeMs,
     });
     return { ...value, requestId: req.requestId, cached: false, processingTimeMs };
+  }
+
+  /**
+   * Interroge la recherche web avec la question déjà lue. On ne remplace la
+   * réponse de mémoire que si la recherche est plus sûre (statut « success »
+   * ou confiance supérieure), sinon on garde la lecture d'origine.
+   */
+  private async search(
+    req: ValidatedScreenRequest,
+    base: CachedScreen,
+    multiple: boolean,
+    signal: AbortSignal,
+  ): Promise<CachedScreen | null> {
+    const started = Date.now();
+    try {
+      const grounded = await this.searcher!.generateGrounded(
+        {
+          requestId: req.requestId,
+          question: base.question,
+          choices: base.choices,
+          language: req.language,
+          multiple,
+        },
+        signal,
+      );
+      const better = grounded.status === 'success' || grounded.confidence > base.confidence;
+      this.logger.info('screen web search', {
+        requestId: req.requestId,
+        before: base.answerStatus,
+        after: grounded.status,
+        used: better,
+        ms: Date.now() - started,
+      });
+      if (!better) return null;
+      // On réinjecte la lecture d'écran (question/propositions/explication) pour
+      // réutiliser le même assemblage que la réponse de mémoire.
+      grounded.screen = {
+        reason: 'ok',
+        question: base.question,
+        choices: base.choices,
+        multiple,
+        explanation: base.explanation,
+      };
+      return toScreenResult(grounded, 'gemini', `${grounded.model} + recherche web`, req.language);
+    } catch (err) {
+      // La recherche est un secours : en cas d'échec on conserve la réponse de mémoire.
+      this.logger.warn('screen web search failed', {
+        requestId: req.requestId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
   }
 }
 

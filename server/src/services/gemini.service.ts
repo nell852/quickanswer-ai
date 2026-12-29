@@ -8,7 +8,7 @@ import {
   kindFromStatus,
   parseRetryAfterMs,
 } from './ai/provider';
-import { buildUserPrompt, parseProviderOutput, systemFor } from './ai/prompt';
+import { buildUserPrompt, parseProviderOutput, systemFor, SEARCH_SYSTEM_INSTRUCTION, type ProviderOutput } from './ai/prompt';
 
 /** Sous-ensemble du client @google/genai utilisé (facilite les tests). */
 export interface GeminiClientLike {
@@ -98,6 +98,45 @@ export class GeminiService implements AiProvider {
       throw new ProviderError('gemini', 'invalid_response', 'Réponse Gemini non conforme au schéma JSON.');
     }
     return output;
+  }
+
+  /**
+   * Recherche web (Google Search) : la question est déjà connue mais la réponse
+   * de mémoire est incertaine. Gemini interroge Google pour vérifier avant de
+   * trancher. L'outil de recherche est incompatible avec responseSchema : on
+   * demande un JSON en texte libre et on le valide ensuite.
+   */
+  async generateGrounded(input: PromptInput, signal: AbortSignal): Promise<ProviderOutput & { model: string }> {
+    if (!this.client) throw new ProviderError('gemini', 'auth', 'Clé GEMINI_API_KEY absente.');
+
+    // Mode texte pur : pas d'écran, pas d'images, pas d'arbitrage.
+    const search: PromptInput = { ...input, screen: false, images: undefined, review: undefined };
+    const params: GenerateContentParameters = {
+      model: this.model,
+      contents: buildUserPrompt(search),
+      config: {
+        systemInstruction: SEARCH_SYSTEM_INSTRUCTION,
+        tools: [{ googleSearch: {} }],
+        temperature: 0.1,
+        maxOutputTokens: 2048,
+        abortSignal: signal,
+        ...thinkingFor(this.model, this.thinkingBudget, true),
+      },
+    };
+
+    let text: string | undefined;
+    try {
+      const response = await this.client.models.generateContent(params);
+      text = response.text;
+    } catch (err) {
+      throw toProviderError(err, signal);
+    }
+
+    const output = parseProviderOutput(text, search);
+    if (!output) {
+      throw new ProviderError('gemini', 'invalid_response', 'Réponse Gemini (recherche web) non conforme au schéma JSON.');
+    }
+    return { ...output, model: this.model };
   }
 }
 

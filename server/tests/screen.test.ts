@@ -5,6 +5,7 @@ import { createApp } from '../src/app';
 import { type ProviderOutput, SCREEN_INSTRUCTION, buildUserPrompt, parseProviderOutput, parseScreenOutput, systemFor } from '../src/services/ai/prompt';
 import type { AiProvider, PromptInput } from '../src/services/ai/provider';
 import { AnthropicService } from '../src/services/anthropic.service';
+import type { WebSearcher } from '../src/services/screen.service';
 import { silentLogger } from '../src/utils/logger';
 import { EXTENSION_ORIGIN, testConfig } from './helpers';
 
@@ -46,15 +47,30 @@ const READ = {
 
 const IMAGE = { mime: 'image/jpeg', data: Buffer.from('fausse capture jpeg').toString('base64') };
 
-function setup(raw: () => string, extra: AiProvider[] = []) {
+function setup(raw: () => string, extra: AiProvider[] = [], searcher: WebSearcher | null = null) {
   const vision = new ScreenProvider('anthropic', raw);
   const instance = createApp({
     config: testConfig({ AI_PROVIDERS: 'anthropic', AI_CONSENSUS: 'false', AI_RPM_ANTHROPIC: '0' }),
     logger: silentLogger,
     providers: [...extra, vision],
+    searcher,
     feedbackFile: null,
   });
   return { ...instance, vision };
+}
+
+/** Double de recherche web : renvoie la sortie fournie (ou lève). */
+class FakeSearcher implements WebSearcher {
+  readonly model = 'gemini-recherche';
+  readonly calls: PromptInput[] = [];
+  constructor(private readonly behaviour: () => ProviderOutput & { model: string }) {}
+  isConfigured() {
+    return true;
+  }
+  async generateGrounded(input: PromptInput): Promise<ProviderOutput & { model: string }> {
+    this.calls.push(input);
+    return this.behaviour();
+  }
 }
 
 describe('Mode écran : lecture de la sortie du modèle', () => {
@@ -153,6 +169,71 @@ describe('POST /api/v1/screen', () => {
     await request(app).post('/api/v1/screen').send({ requestId: 'f', image: { mime: 'image/gif', data: IMAGE.data }, language: 'auto' }).expect(400);
     await request(app).post('/api/v1/screen').send({ requestId: 'g', image: { mime: 'image/jpeg', data: '<script>' }, language: 'auto' }).expect(400);
     await request(app).post('/api/v1/screen').send({ requestId: 'h', image: IMAGE, language: 'auto', question: 'x' }).expect(400);
+  });
+});
+
+describe('Mode écran : recherche web de secours', () => {
+  // Lecture d'écran incertaine : la question est lue mais la réponse n'est pas sûre.
+  const UNCERTAIN = {
+    ...READ,
+    question: 'Qui a gagné Secret Story saison 11 ?',
+    choices: ['Perrine', 'Mélanie', 'Adrien', 'Noré'],
+    answer: 'Perrine',
+    choiceIndices: [0],
+    confidence: 0.4,
+    status: 'uncertain',
+  };
+
+  it('réponse incertaine : la recherche web tranche et devient la réponse', async () => {
+    const searcher = new FakeSearcher(() => ({
+      answer: 'Mélanie',
+      choiceIndices: [1],
+      confidence: 0.95,
+      status: 'success',
+      language: 'fr',
+      choiceIndex: 1,
+      model: 'gemini-recherche',
+    }));
+    const { app, vision } = setup(() => JSON.stringify(UNCERTAIN), [], searcher);
+    const res = await request(app).post('/api/v1/screen').send({ requestId: 's1', image: IMAGE, language: 'fr' }).expect(200);
+    expect(searcher.calls[0]).toMatchObject({ question: UNCERTAIN.question, choices: UNCERTAIN.choices });
+    expect(res.body).toMatchObject({ answer: 'B', answerText: 'Mélanie', answerStatus: 'success', provider: 'gemini' });
+    expect(res.body.model).toContain('recherche web');
+    expect(vision.calls).toHaveLength(1);
+  });
+
+  it('réponse sûre : aucune recherche web (vitesse préservée)', async () => {
+    const searcher = new FakeSearcher(() => {
+      throw new Error('ne doit pas être appelée');
+    });
+    const { app } = setup(() => JSON.stringify(READ), [], searcher);
+    await request(app).post('/api/v1/screen').send({ requestId: 's2', image: IMAGE, language: 'fr' }).expect(200);
+    expect(searcher.calls).toHaveLength(0);
+  });
+
+  it('recherche moins sûre : on garde la réponse de mémoire', async () => {
+    const searcher = new FakeSearcher(() => ({
+      answer: 'Adrien',
+      choiceIndices: [2],
+      confidence: 0.2,
+      status: 'unknown',
+      language: 'fr',
+      choiceIndex: 2,
+      model: 'gemini-recherche',
+    }));
+    const { app } = setup(() => JSON.stringify(UNCERTAIN), [], searcher);
+    const res = await request(app).post('/api/v1/screen').send({ requestId: 's3', image: IMAGE, language: 'fr' }).expect(200);
+    expect(searcher.calls).toHaveLength(1);
+    expect(res.body).toMatchObject({ answer: 'A', answerText: 'Perrine', provider: 'anthropic' });
+  });
+
+  it('échec de la recherche : la réponse de mémoire est conservée', async () => {
+    const searcher = new FakeSearcher(() => {
+      throw new Error('réseau');
+    });
+    const { app } = setup(() => JSON.stringify(UNCERTAIN), [], searcher);
+    const res = await request(app).post('/api/v1/screen').send({ requestId: 's4', image: IMAGE, language: 'fr' }).expect(200);
+    expect(res.body).toMatchObject({ answer: 'A', provider: 'anthropic' });
   });
 });
 
