@@ -241,13 +241,27 @@ describe('Session de surveillance de l’écran', () => {
     expect(shown.map((e) => e.result.question)).toEqual(['Deuxième question ?']);
   });
 
-  it('écran illisible : une seule nouvelle lecture, jamais de réponse inventée', async () => {
+  it('écran illisible : relectures de secours puis abandon honnête, jamais de réponse inventée', async () => {
     const unreadable = screenResult({ status: 'unreadable', question: '', choices: [], answer: '', answerText: '', choiceIndices: [] });
-    const h = harness([unreadable, unreadable, unreadable]);
+    const h = harness([unreadable, unreadable, unreadable, unreadable]);
     await h.run(12);
+    // Lecture initiale + 2 relectures (image entière, haute qualité) avant d'abandonner.
+    expect(h.send).toHaveBeenCalledTimes(3);
+    const results = h.events.filter((e): e is Extract<SessionEvent, { type: 'result' }> => e.type === 'result');
+    // Seul le verdict final est émis (les relectures intermédiaires ne le sont pas).
+    expect(results).toHaveLength(1);
+    expect(results.every((e) => e.result.status === 'unreadable' && e.result.answer === '')).toBe(true);
+  });
+
+  it('écran d’abord illisible puis lisible : la relecture finit par donner la réponse', async () => {
+    const unreadable = screenResult({ status: 'unreadable', question: '', choices: [], answer: '', answerText: '', choiceIndices: [] });
+    const h = harness([unreadable, screenResult()]);
+    await h.run(12);
+    // 1re lecture illisible (animation / recadrage), relecture image entière : réponse.
     expect(h.send).toHaveBeenCalledTimes(2);
     const results = h.events.filter((e): e is Extract<SessionEvent, { type: 'result' }> => e.type === 'result');
-    expect(results.every((e) => e.result.status === 'unreadable' && e.result.answer === '')).toBe(true);
+    expect(results).toHaveLength(1);
+    expect(results[0]!.result).toMatchObject({ status: 'answered', answer: 'B' });
   });
 
   it('signale un écran noir persistant sans rien envoyer', async () => {

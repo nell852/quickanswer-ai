@@ -85,6 +85,12 @@ export interface EncodeOptions {
   /** Plus grand côté de l'image envoyée (px). */
   maxSide: number;
   quality: number;
+  /**
+   * Envoie toute la fenêtre capturée, sans recadrer sur la zone du téléphone.
+   * Utilisé en relecture de secours : si le recadrage automatique a masqué la
+   * question, l'image entière la contient à coup sûr.
+   */
+  full?: boolean;
 }
 
 /** Taille maximale acceptée par le serveur (base64). */
@@ -178,7 +184,7 @@ export class FrameSampler {
   async encode(options: EncodeOptions): Promise<EncodedImage | null> {
     const { videoWidth: vw, videoHeight: vh } = this.video;
     if (!vw || !vh) return null;
-    const b = this.region();
+    const b = options.full ? FULL_BOUNDS : this.region();
     const sx = Math.round(b.x * vw);
     const sy = Math.round(b.y * vh);
     const sw = Math.max(1, Math.round(b.width * vw));

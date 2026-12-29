@@ -52,8 +52,18 @@ export type SendScreen = (image: EncodedImage, signal: AbortSignal) => Promise<S
 
 /** Écran noir pendant au moins ce délai avant de le signaler (simple transition sinon). */
 const BLACK_NOTICE_MS = 1200;
-/** Nouvelles lectures d'un écran jugé illisible (texte en cours d'animation…). */
-const MAX_UNREADABLE_RETRIES = 1;
+/**
+ * Relecture de secours quand un écran stable est jugé illisible ou « sans
+ * question » : souvent une animation de transition ou un recadrage trop serré
+ * qui a masqué la question. On relit l'écran (image entière, haute qualité)
+ * plutôt que d'abandonner en silence. Nombre total de lectures par écran :
+ */
+const MAX_ATTEMPTS: Record<'unreadable' | 'no_question', number> = {
+  unreadable: 3,
+  no_question: 2,
+};
+/** Délai avant une relecture : laisse une éventuelle animation se terminer. */
+const RETRY_DELAY_MS = 450;
 /**
  * Même question (même texte) relue dans ce délai : réponse déjà affichée, on ne
  * la renvoie pas. Fenêtre glissante : tant que la question reste à l'écran, elle
@@ -70,11 +80,12 @@ export class ScreenSession {
   private readonly detector: ChangeDetector;
   private timer: ReturnType<typeof setInterval> | null = null;
   private inflight: AbortController | null = null;
+  /** Relecture de secours programmée (écran précédent illisible / sans question). */
+  private pendingRetry: { controller: AbortController; committedAt: number; attempt: number; dueAt: number } | null = null;
   private state: WatchState | null = null;
   private blackSince: number | null = null;
   /** Questions récemment répondues (clé = texte normalisé) → horodatage, pour l'anti-doublon. */
   private readonly recentAnswers = new Map<string, number>();
-  private unreadableStreak = 0;
   private sampling = false;
 
   constructor(
@@ -100,6 +111,7 @@ export class ScreenSession {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.pendingRetry = null;
     this.inflight?.abort();
     this.inflight = null;
     this.detector.reset();
@@ -138,7 +150,15 @@ export class ScreenSession {
         return;
       }
       if (verdict !== 'commit') {
-        if (!this.inflight) this.setState('watching');
+        // Écran stable : déclenche une relecture de secours arrivée à échéance
+        // (lecture précédente illisible / sans question), sinon simple attente.
+        if (this.pendingRetry && now >= this.pendingRetry.dueAt) {
+          const r = this.pendingRetry;
+          this.pendingRetry = null;
+          if (!r.controller.signal.aborted) await this.attempt(r.controller, r.committedAt, r.attempt);
+        } else if (!this.inflight) {
+          this.setState('watching');
+        }
         return;
       }
       await this.analyze(now);
@@ -149,11 +169,21 @@ export class ScreenSession {
 
   private async analyze(committedAt: number): Promise<void> {
     this.inflight?.abort();
+    this.pendingRetry = null;
     const controller = new AbortController();
     this.inflight = controller;
     this.setState('analyzing');
+    await this.attempt(controller, committedAt, 0);
+  }
 
-    const image = await this.source.encode(QUALITY_PRESETS[this.settings.quality]);
+  /**
+   * Une lecture de l'écran. La relance (attempt > 0) envoie l'image entière en
+   * haute qualité : si le recadrage automatique avait masqué la question, elle
+   * est cette fois présente à coup sûr.
+   */
+  private async attempt(controller: AbortController, committedAt: number, attempt: number): Promise<void> {
+    const options: EncodeOptions = attempt === 0 ? QUALITY_PRESETS[this.settings.quality] : { ...QUALITY_PRESETS.high, full: true };
+    const image = await this.source.encode(options);
     if (!image || controller.signal.aborted) {
       if (this.inflight === controller) this.inflight = null;
       return;
@@ -162,6 +192,15 @@ export class ScreenSession {
     void this.send(image, controller.signal).then(
       (result) => {
         if (controller.signal.aborted) return;
+        const max = MAX_ATTEMPTS[result.status as 'unreadable' | 'no_question'];
+        if (max !== undefined && attempt + 1 < max) {
+          // Écran illisible ou sans question : on programme une relecture (image
+          // entière) après un court délai, en restant « Analyse… » plutôt que de
+          // retomber en silence sur « en attente ». Le contrôleur est conservé :
+          // un nouvel écran annule aussi la relecture.
+          this.pendingRetry = { controller, committedAt, attempt: attempt + 1, dueAt: this.now() + RETRY_DELAY_MS };
+          return;
+        }
         this.inflight = null;
         this.handleResult(result, image, committedAt);
       },
@@ -176,13 +215,6 @@ export class ScreenSession {
 
   private handleResult(result: ScreenResult, image: EncodedImage, committedAt: number): void {
     this.setState('watching');
-    if (result.status === 'unreadable' && this.unreadableStreak < MAX_UNREADABLE_RETRIES) {
-      // Texte peut-être encore en animation : l'écran sera relu dès qu'il sera stable.
-      this.unreadableStreak++;
-      this.detector.forgetCommitted();
-    } else if (result.status !== 'unreadable') {
-      this.unreadableStreak = 0;
-    }
     if (result.status === 'answered') {
       // Déduplication par TEXTE de question uniquement : l'ordre des propositions
       // (donc la lettre A/B/C/D) peut varier d'une lecture à l'autre, on ne s'y fie pas.
