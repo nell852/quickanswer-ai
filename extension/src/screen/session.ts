@@ -6,13 +6,12 @@ import {
   type Sensitivity,
   SENSITIVITY_PRESETS,
   canonicalQuestion,
-  contentBounds,
 } from './frame-analyzer';
 
-/** Source d'images (FrameSampler en vrai, double en test). */
+/** Source d'images (FrameSampler en vrai, double en test). Le recadrage sur le téléphone est géré par la source. */
 export interface FrameSource {
   sampleGray(): GrayFrame | null;
-  encode(bounds: ReturnType<typeof contentBounds>, options: EncodeOptions): Promise<EncodedImage | null>;
+  encode(options: EncodeOptions): Promise<EncodedImage | null>;
 }
 
 export type ScreenQuality = 'standard' | 'high';
@@ -142,19 +141,19 @@ export class ScreenSession {
         if (!this.inflight) this.setState('watching');
         return;
       }
-      await this.analyze(frame, now);
+      await this.analyze(now);
     } finally {
       this.sampling = false;
     }
   }
 
-  private async analyze(frame: GrayFrame, committedAt: number): Promise<void> {
+  private async analyze(committedAt: number): Promise<void> {
     this.inflight?.abort();
     const controller = new AbortController();
     this.inflight = controller;
     this.setState('analyzing');
 
-    const image = await this.source.encode(contentBounds(frame), QUALITY_PRESETS[this.settings.quality]);
+    const image = await this.source.encode(QUALITY_PRESETS[this.settings.quality]);
     if (!image || controller.signal.aborted) {
       if (this.inflight === controller) this.inflight = null;
       return;

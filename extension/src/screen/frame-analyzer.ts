@@ -28,8 +28,8 @@ export interface Bounds {
 
 export const FULL_BOUNDS: Bounds = { x: 0, y: 0, width: 1, height: 1 };
 
-/** Largeur des miniatures d'analyse. */
-export const FINGERPRINT_WIDTH = 64;
+/** Largeur des miniatures d'analyse (empreinte recadrée sur le téléphone). */
+export const FINGERPRINT_WIDTH = 96;
 /** Écart de luminance au-delà duquel un pixel est considéré comme modifié. */
 const PIXEL_DELTA = 24;
 
@@ -133,9 +133,9 @@ export interface DetectorOptions {
 }
 
 export const SENSITIVITY_PRESETS: Record<Sensitivity, DetectorOptions> = {
-  low: { motionThreshold: 0.006, changeThreshold: 0.03, stableMs: 400 },
-  normal: { motionThreshold: 0.004, changeThreshold: 0.015, stableMs: 300 },
-  high: { motionThreshold: 0.003, changeThreshold: 0.008, stableMs: 250 },
+  low: { motionThreshold: 0.006, changeThreshold: 0.02, stableMs: 400 },
+  normal: { motionThreshold: 0.004, changeThreshold: 0.01, stableMs: 300 },
+  high: { motionThreshold: 0.003, changeThreshold: 0.006, stableMs: 250 },
 };
 
 export type DetectorState =

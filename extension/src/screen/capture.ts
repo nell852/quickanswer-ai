@@ -1,4 +1,4 @@
-import { type Bounds, FINGERPRINT_WIDTH, type GrayFrame, toGray } from './frame-analyzer';
+import { type Bounds, FINGERPRINT_WIDTH, FULL_BOUNDS, type GrayFrame, contentBounds, toGray } from './frame-analyzer';
 
 /**
  * Capture de l'écran projeté, uniquement via les API officielles de Chrome
@@ -94,10 +94,19 @@ const MAX_BASE64 = 1_400_000;
  * Lit les images du flux capturé : miniatures pour la détection de
  * changement, et image recadrée / réduite pour le serveur.
  */
+/** Zone du téléphone recalculée au plus toutes ces millisecondes (évite le scintillement des bords). */
+const BOUNDS_TTL_MS = 1200;
+
 export class FrameSampler {
   private readonly video: HTMLVideoElement;
-  private readonly small = document.createElement('canvas');
+  /** Échantillon grossier de toute la fenêtre, pour localiser le téléphone. */
+  private readonly coarse = document.createElement('canvas');
+  /** Empreinte (recadrée sur le téléphone) pour la détection de changement. */
+  private readonly print = document.createElement('canvas');
   private readonly big = document.createElement('canvas');
+  /** Zone utile du téléphone dans la capture (fractions), mise en cache. */
+  private bounds: Bounds = FULL_BOUNDS;
+  private boundsAt = 0;
 
   private constructor(private readonly stream: MediaStream) {
     this.video = document.createElement('video');
@@ -122,28 +131,58 @@ export class FrameSampler {
     return this.video.videoWidth > 0 && this.video.videoHeight > 0;
   }
 
-  /** Miniature en niveaux de gris de l'image courante (null si le flux n'a pas encore d'image). */
+  /**
+   * Zone du téléphone dans la capture (fractions), mise en cache et recalculée
+   * au plus toutes les BOUNDS_TTL_MS. Retirer les bandes/marges autour du
+   * téléphone est essentiel : l'empreinte porte alors sur le téléphone seul, et
+   * un simple changement de texte (nouvelle question) devient bien visible même
+   * quand le téléphone n'occupe qu'une petite partie de la fenêtre AirServer.
+   */
+  private region(): Bounds {
+    const now = performance.now();
+    if (this.boundsAt !== 0 && now - this.boundsAt < BOUNDS_TTL_MS) return this.bounds;
+    const { videoWidth: vw, videoHeight: vh } = this.video;
+    const w = 96;
+    const h = Math.max(8, Math.min(220, Math.round((vh / vw) * w)));
+    this.coarse.width = w;
+    this.coarse.height = h;
+    const ctx = this.coarse.getContext('2d', { willReadFrequently: true });
+    if (ctx) {
+      ctx.drawImage(this.video, 0, 0, w, h);
+      this.bounds = contentBounds(toGray(ctx.getImageData(0, 0, w, h).data, w, h));
+      this.boundsAt = now;
+    }
+    return this.bounds;
+  }
+
+  /** Empreinte en niveaux de gris de la zone du téléphone (null si pas encore d'image). */
   sampleGray(): GrayFrame | null {
     const { videoWidth: vw, videoHeight: vh } = this.video;
     if (!vw || !vh) return null;
+    const b = this.region();
+    const sx = b.x * vw;
+    const sy = b.y * vh;
+    const sw = Math.max(1, b.width * vw);
+    const sh = Math.max(1, b.height * vh);
     const width = FINGERPRINT_WIDTH;
-    const height = Math.max(8, Math.min(160, Math.round((vh / vw) * width)));
-    this.small.width = width;
-    this.small.height = height;
-    const ctx = this.small.getContext('2d', { willReadFrequently: true });
+    const height = Math.max(8, Math.min(220, Math.round((sh / sw) * width)));
+    this.print.width = width;
+    this.print.height = height;
+    const ctx = this.print.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
-    ctx.drawImage(this.video, 0, 0, width, height);
+    ctx.drawImage(this.video, sx, sy, sw, sh, 0, 0, width, height);
     return toGray(ctx.getImageData(0, 0, width, height).data, width, height);
   }
 
-  /** Image recadrée sur la zone utile, réduite et encodée en JPEG. */
-  async encode(bounds: Bounds, options: EncodeOptions): Promise<EncodedImage | null> {
+  /** Image recadrée sur la zone du téléphone, réduite et encodée en JPEG. */
+  async encode(options: EncodeOptions): Promise<EncodedImage | null> {
     const { videoWidth: vw, videoHeight: vh } = this.video;
     if (!vw || !vh) return null;
-    const sx = Math.round(bounds.x * vw);
-    const sy = Math.round(bounds.y * vh);
-    const sw = Math.max(1, Math.round(bounds.width * vw));
-    const sh = Math.max(1, Math.round(bounds.height * vh));
+    const b = this.region();
+    const sx = Math.round(b.x * vw);
+    const sy = Math.round(b.y * vh);
+    const sw = Math.max(1, Math.round(b.width * vw));
+    const sh = Math.max(1, Math.round(b.height * vh));
     const scale = Math.min(1, options.maxSide / Math.max(sw, sh));
     const width = Math.max(1, Math.round(sw * scale));
     const height = Math.max(1, Math.round(sh * scale));
