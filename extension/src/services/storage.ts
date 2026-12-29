@@ -160,6 +160,39 @@ function sanitizePanel(raw: unknown): PanelGeometry {
 
 const area = () => chrome.storage.local;
 
+/** Vrai si chrome.storage est encore joignable (contexte d'extension valide). */
+function storageAvailable(): boolean {
+  try {
+    return typeof chrome !== 'undefined' && !!chrome.runtime?.id && !!chrome.storage?.onChanged;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Abonnement à chrome.storage.onChanged protégé. Après un rechargement de
+ * l'extension, l'ancien script de contenu encore présent sur la page perd
+ * l'accès à l'API `chrome` : `chrome.storage` devient undefined. On évite alors
+ * la TypeError non capturée (« reading 'onChanged' ») en renvoyant une
+ * désinscription inerte ; le panneau se réactivera au rafraîchissement.
+ */
+type StorageListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
+function subscribeStorage(listener: StorageListener): () => void {
+  if (!storageAvailable()) return () => {};
+  try {
+    chrome.storage.onChanged.addListener(listener);
+  } catch {
+    return () => {};
+  }
+  return () => {
+    try {
+      chrome.storage.onChanged.removeListener(listener);
+    } catch {
+      /* contexte invalidé : plus rien à désabonner */
+    }
+  };
+}
+
 export const storage = {
   async getSettings(): Promise<ExtensionSettings> {
     const data = await area().get(STORAGE_KEYS.settings);
@@ -197,13 +230,12 @@ export const storage = {
   },
 
   onSettingsChanged(callback: (settings: ExtensionSettings) => void): () => void {
-    const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+    const listener: StorageListener = (changes, areaName) => {
       if (areaName === 'local' && STORAGE_KEYS.settings in changes) {
         callback(sanitizeSettings(changes[STORAGE_KEYS.settings]?.newValue));
       }
     };
-    chrome.storage.onChanged.addListener(listener);
-    return () => chrome.storage.onChanged.removeListener(listener);
+    return subscribeStorage(listener);
   },
 
   async getHistory(): Promise<HistoryEntry[]> {
@@ -222,13 +254,12 @@ export const storage = {
   },
 
   onHistoryChanged(callback: (history: HistoryEntry[]) => void): () => void {
-    const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+    const listener: StorageListener = (changes, areaName) => {
       if (areaName === 'local' && STORAGE_KEYS.history in changes) {
         callback(sanitizeHistory(changes[STORAGE_KEYS.history]?.newValue));
       }
     };
-    chrome.storage.onChanged.addListener(listener);
-    return () => chrome.storage.onChanged.removeListener(listener);
+    return subscribeStorage(listener);
   },
 
   async getPanelGeometry(): Promise<PanelGeometry> {

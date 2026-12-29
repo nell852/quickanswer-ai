@@ -51,6 +51,24 @@ describe('13. Persistance des paramètres', () => {
     expect(listener.mock.calls[0]![0].theme).toBe('light');
   });
 
+  it('contexte invalidé (extension rechargée) : abonnement inerte, aucune TypeError', () => {
+    // Simule la perte d'accès à l'API chrome dans un ancien script de contenu :
+    // chrome.runtime.id devient undefined après rechargement de l'extension.
+    const realId = chrome.runtime.id;
+    try {
+      (chrome.runtime as { id?: string }).id = undefined;
+      const listener = vi.fn();
+      let off: (() => void) | undefined;
+      expect(() => {
+        off = storage.onSettingsChanged(listener);
+      }).not.toThrow();
+      expect(() => off?.()).not.toThrow();
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      (chrome.runtime as { id?: string }).id = realId;
+    }
+  });
+
   it('assainit des valeurs corrompues', () => {
     const s = sanitizeSettings({
       enabled: 'oui',
